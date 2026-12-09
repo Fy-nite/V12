@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using BepuPhysics;
 using BepuPhysics.Collidables;
+using BepuPhysics.Constraints;
 using BepuPhysics.Trees;
 using BepuUtilities;
 using BepuUtilities.Memory;
@@ -512,6 +513,86 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
         // the body leaks the shape (and, for a custom mesh, its triangle buffer)
         // until the simulation is disposed.
         Simulation.Shapes.RemoveAndDispose(b.ShapeIndex, _bufferPool);
+    }
+
+    // ── Constraints ─────────────────────────────────────────────────────────
+
+    /// <summary>A Bepu constraint plus the settings needed to re-apply it.</summary>
+    private sealed class BepuConstraint : IPhysicsConstraint
+    {
+        public ConstraintHandle Handle;
+        public SpringSettings Spring;
+        public ServoSettings Servo;
+        public bool Valid = true;
+
+        public bool IsValid => Valid;
+    }
+
+    private readonly Dictionary<IPhysicsConstraint, BepuConstraint> _constraints = new();
+
+    IPhysicsConstraint? IPhysicsBackend.CreateBallSocketServo(
+        IPhysicsBody bodyA, Vector3 localOffsetA,
+        IPhysicsBody bodyB, Vector3 localOffsetB,
+        float frequency, float dampingRatio, float maximumForce)
+    {
+        if (Simulation == null) return null;
+        if (bodyA is not BepuPhysicsBody a || bodyB is not BepuPhysicsBody b) return null;
+        if (!Simulation.Bodies.BodyExists(a.Handle) || !Simulation.Bodies.BodyExists(b.Handle))
+            return null;
+
+        var servo = new BallSocketServo
+        {
+            LocalOffsetA = localOffsetA,
+            LocalOffsetB = localOffsetB,
+            SpringSettings = new SpringSettings(frequency, dampingRatio),
+            // The servo's job is to close the gap, not to bound how fast the
+            // body may travel, so speed is unbounded and only force is capped.
+            ServoSettings = new ServoSettings(
+                maximumSpeed: float.MaxValue,
+                baseSpeed: 0f,
+                maximumForce: maximumForce),
+        };
+
+        var handle = Simulation.Solver.Add(a.Handle, b.Handle, servo);
+        var constraint = new BepuConstraint
+        {
+            Handle = handle,
+            Spring = servo.SpringSettings,
+            Servo = servo.ServoSettings,
+        };
+        _constraints[constraint] = constraint;
+        return constraint;
+    }
+
+    void IPhysicsBackend.UpdateBallSocketServo(IPhysicsConstraint constraint,
+        Vector3 localOffsetA, Vector3 localOffsetB)
+    {
+        if (Simulation == null) return;
+        if (constraint is not BepuConstraint c || !c.Valid) return;
+        if (!Simulation.Solver.ConstraintExists(c.Handle))
+        {
+            c.Valid = false;
+            _constraints.Remove(c);
+            return;
+        }
+
+        var servo = new BallSocketServo
+        {
+            LocalOffsetA = localOffsetA,
+            LocalOffsetB = localOffsetB,
+            SpringSettings = c.Spring,
+            ServoSettings = c.Servo,
+        };
+        Simulation.Solver.ApplyDescription(c.Handle, servo);
+    }
+
+    void IPhysicsBackend.RemoveConstraint(IPhysicsConstraint constraint)
+    {
+        if (constraint is not BepuConstraint c || !c.Valid) return;
+        c.Valid = false;
+        _constraints.Remove(c);
+        if (Simulation != null && Simulation.Solver.ConstraintExists(c.Handle))
+            Simulation.Solver.Remove(c.Handle);
     }
 
     bool IPhysicsBackend.Raycast(in Ray ray, out RaycastHit hit)
