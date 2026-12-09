@@ -1,6 +1,3 @@
-[submodule "Nova"]
-	path = Nova
-	url = https://github.com/fy-nite/Nova
 [submodule "V12.Pak"]
 	path = V12.Pak
 	url = https://github.com/fy-nite/V12.Pak
