@@ -9,6 +9,7 @@ V12 is split into a small renderer-agnostic engine, optional extension packages,
 | `V12-Engine` | `V12` / `Finite.V12` | World, ECS, components, rendering contracts, UI contracts, WorldML, physics contracts |
 | `V12.Physics` | `V12.Physics` / `Finite.V12.Physics` | Bepu 2 backend, shape/inertia/impulse extensions, fixed-step physics service |
 | `V12.Gravity` | `V12.Gravity` / `Finite.V12.Gravity` | Point-gravity fields, gravity source components, double-precision orbital mechanics |
+| `V12.Atmosphere` | `V12.Atmosphere` / `Finite.V12.Atmosphere` | One environment query: pressure, oxygen, temperature, fluid, density and wind from altitude, volumes and sealed compartments |
 | `V12.Voxel` | `V12.Voxel` / `Finite.V12.Voxel` | Deformable voxel terrain: SDF base, chunked surface-nets meshing, brushes |
 | `V12.Basic` | `V12.Basic` / `Finite.V12.Basic` | Gameplay components, systems, building helpers, player seats |
 | `V12.Vehicle` | `V12.Vehicle` / `Finite.V12.Vehicle` | Raycast-suspension vehicles: wheels, tire/surface presets, drivetrains, seats and builders |
@@ -32,6 +33,7 @@ V12 is split into a small renderer-agnostic engine, optional extension packages,
 | `V12-Engine` | `System.*`, `Contract.Runtime`, its own contracts | Godot, MonoGame, Nova, Prowl, V12Studio, BepuPhysics, `V12.Physics`, `V12.Gravity` |
 | `V12.Physics` | `V12-Engine`, BepuPhysics | Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
 | `V12.Gravity` | `V12-Engine` | BepuPhysics, `V12.Physics`, Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
+| `V12.Atmosphere` | `V12-Engine` | Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
 | `V12.Voxel` | `V12-Engine` | BepuPhysics, `V12.Physics`, `V12.Gravity`, Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
 | `V12.Basic` | `V12-Engine`, `V12.Physics`, `V12.Gravity` | Godot, MonoGame, Nova, V12Studio |
 | `V12.Vehicle` | `V12-Engine`, `V12.Physics`, `V12.Basic` | `V12.Gravity`, BepuPhysics types, Godot, MonoGame, Nova, Prowl, V12Studio |
