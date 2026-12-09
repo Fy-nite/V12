@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using V12.Core.Diagnostics;
 
 namespace V12.Voxel;
 
@@ -45,6 +46,8 @@ public static class VoxelSurfaceNets
     {
         ArgumentNullException.ThrowIfNull(terrain);
         ArgumentNullException.ThrowIfNull(samples);
+
+        using var _zone = V12Profiler.BeginZone("Voxel.Chunk.Build", V12Profiler.Colors.World, text: key.ToString());
 
         VoxelPlanetSettings settings = terrain.Settings;
         int n = settings.ChunkCells;
@@ -175,6 +178,9 @@ public static class VoxelSurfaceNets
                     positions, normals, indices);
             }
         }
+
+        V12Profiler.Plot("Voxel Vertices", positions.Count);
+        V12Profiler.Plot("Voxel Triangles", indices.Count / 3);
 
         return Pack(positions, normals, colors, indices);
     }

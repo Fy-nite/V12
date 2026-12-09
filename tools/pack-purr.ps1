@@ -53,13 +53,16 @@ $projects = @(
     @{ Path = "V12.Rendering/V12.Rendering.csproj"; PackageId = "Finite.V12.Rendering" }
     @{ Path = "V12.Audio/V12.Audio.csproj"; PackageId = "Finite.V12.Audio" }
     @{ Path = "V12.Audio.OwnAudio/V12.Audio.OwnAudio.csproj"; PackageId = "Finite.V12.Audio.OwnAudio" }
+    @{ Path = "V12.Voice/V12.Voice.csproj"; PackageId = "Finite.V12.Voice" }
     @{ Path = "V12.Physics/V12.Physics.csproj"; PackageId = "Finite.V12.Physics" }
     @{ Path = "V12.Gravity/V12.Gravity.csproj"; PackageId = "Finite.V12.Gravity" }
     @{ Path = "V12.Basic/V12.Basic.csproj"; PackageId = "Finite.V12.Basic" }
+    @{ Path = "V12.Vehicle/V12.Vehicle.csproj"; PackageId = "Finite.V12.Vehicle" }
     @{ Path = "V12.Basic/libs/V12.Bindings/V12.Bindings.csproj"; PackageId = "V12.Bindings" }
     @{ Path = "V12.Voxel/V12.Voxel.csproj"; PackageId = "Finite.V12.Voxel" }
     @{ Path = "V12.Skeletal/V12.Skeletal.csproj"; PackageId = "Finite.V12.Skeletal" }
     @{ Path = "V12.Paper/V12.Paper.csproj"; PackageId = "Finite.V12.Paper" }
+    @{ Path = "V12.Runtime/V12.Runtime.csproj"; PackageId = "Finite.V12.Runtime" }
     @{ Path = "V12.Editor/V12.Editor.csproj"; PackageId = "Finite.V12.Editor" }
     @{ Path = "V12.Pak/V12.Pak.csproj"; PackageId = "Finite.V12.Pak" }
 @{ Path = "V12.Host/V12.Host.csproj"; PackageId = "Finite.V12.Host" }
@@ -86,8 +89,8 @@ foreach ($p in $projects) {
     }
     Write-Host "`npacking $($p.PackageId) ($($p.Path))..." -ForegroundColor Green
     # Pass an explicit version so the root version wins over a csproj default.
-    $cmd = "dotnet pack `"$proj`" -c Release -o `"$purrPackages`" -p:Version=$Version -p:GeneratePackageOnBuild=false -p:DebugSymbols=true -p:DebugType=portable --nologo -v $verbosity $buildArgs"
-    $cmdbuild = "dotnet build `"$proj`" -c Release -p:Version=$Version -p:DefineConstants=`"TRACY`" -p:GeneratePackageOnBuild=false --nologo -v $verbosity $buildArgs "
+    $cmd = "dotnet pack `"$proj`" -c Release -o `"$purrPackages`" -p:Version=$Version -p:V12Tracy=true -p:GeneratePackageOnBuild=false -p:DebugSymbols=true -p:DebugType=portable --nologo -v $verbosity $buildArgs"
+    $cmdbuild = "dotnet build `"$proj`" -c Release -p:Version=$Version -p:V12Tracy=true -p:GeneratePackageOnBuild=false --nologo -v $verbosity $buildArgs "
     Write-Host "  $cmdbuild" -ForegroundColor DarkGray
     Write-Host "  $cmd" -ForegroundColor DarkGray
     Invoke-Expression $cmdbuild

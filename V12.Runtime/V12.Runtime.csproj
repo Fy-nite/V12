@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <AssemblyName>V12.Runtime</AssemblyName>
+    <RootNamespace>V12.Runtime</RootNamespace>
+    <PackageId>Finite.V12.Runtime</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Charlie-san; Finite</Authors>
+    <Description>
+      Renderer-agnostic V12 host runtime: simulation tick, input, audio, Paper UI
+      layout and UI/frame capture. Renderers supply presentation and GPU work.
+    </Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(V12EngineProject)" />
+    <ProjectReference Include="$(V12RenderingProject)" />
+    <ProjectReference Include="$(V12AudioProject)" />
+    <ProjectReference Include="$(V12AudioOwnAudioProject)" />
+    <ProjectReference Include="$(V12PaperProject)" />
+  </ItemGroup>
+
+</Project>

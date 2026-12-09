@@ -1,9 +1,19 @@
 # V12 Renderer Contract
 
 > **Current contract:** `V12.Rendering.IRenderer` (`Submit(RenderFrameLease)`).
-> NovaV2 implements it and `vcsdk new renderer` targets it. The packet and
-> snapshot feeds below belong to the legacy
-> `V12.Core.Interfaces.Renderer.IRenderer` still used by MonoGame and Rockstar.
+> It is the only renderer interface. `GameRoot.V12Tick` runs the simulation and
+> then calls a host-supplied `V12.Core.Rendering.IRenderFramePipeline.Render(deltaTime)`;
+> the host's `FrameHost` reads the engine capture through `IRenderFrameSource`.
+> Neither type is handed a `GameRoot`, `World` or component, and a renderer
+> project does not implement the pipeline. The engine has no renderer registry
+> key and no packet feed of its own. NovaV2 and Rockstar are the reference hosts;
+> `vcsdk new renderer` targets `IRenderer` only.
+>
+> The older TwoDog path still runs by assigning a pipeline that applies
+> `GameRoot.CaptureFrame()` to its own scene mirror. Packet backends (MonoGame,
+> Rockstar) ask for `GameRoot.BuildRenderPacket()` in their own host loop.
+> `IRendererStatus` (`GetFPS`, `GetAllInfo`, screen size, `LockMouse`) is the
+> optional probe surface, not part of the frame contract.
 > `RENDERER_CHECKLIST.md` is the acceptance list for a new backend.
 
 How a renderer backend (MonoGame, Godot/nova, anything else) plugs into V12.
@@ -15,7 +25,8 @@ tree and set locations.** No renderer computes placement from components.
 A renderer may consume:
 
 - `RenderPacket`, `FrameSnapshot`, `UIFrame`, `ViewportInfo`
-- `IRenderer`, `IUIRenderer`, `IViewportRegistry`, `IDirectTransformProvider`
+- `IViewportRegistry`, `IDirectTransformProvider`, and the optional
+  `IRendererStatus` probe
 - opaque `IRenderTarget.NativeHandle`
 
 A renderer must not:
@@ -107,6 +118,21 @@ the game-view router.
   `Viewport` (rect), `Target`, `LayerMask`, `Clear` and `Priority`. The
   producer creates one target per view and computes projection from the view
   rect aspect, not the window aspect.
+- `RenderTargetDesc.UpdatePolicy` is `OnSubmit` by default. A backend that owns
+  sub-surfaces should render those targets when `Submit` is called, not on an
+  independent engine tick, so an idle host does not keep hidden viewports or
+  the UI target alive. `Continuous` is the opt-out for targets that must update
+  independently. The default keeps the old behaviour for backends that ignore
+  the field.
+- A view may instead render into a user-owned external target (a registered
+  camera-target render texture; see `RENDER_TEXTURES.md`). The producer hands
+  that target's handle to the view in place of a surface target and never
+  destroys it; ownership stays with the registry entry.
+- `IPartialTextureUpload` is the optional partial-upload contract for
+  CPU-written textures (region data tightly packed, described by a
+  region-sized `TextureData`). Backends that cannot update a sub-rectangle
+  should not implement it; the producer falls back to full `UpdateTexture`
+  for standalone textures and skips CPU uploads into camera targets.
 - `DrawItem` carries `WorldId`, `LayerMask` and an optional `ViewId`
   restriction. Normal scene items use `ViewId = 0` and render in every view
   whose world and layer match. UI items use their UI view id.
@@ -139,19 +165,27 @@ the game-view router.
 
 ## Implementing a renderer
 
-1. Create the engine and register `"IRenderer"` before the runtime starts.
-2. Implement `ApplySnapshot(FrameSnapshot)` or `QueueItems(RenderPacket)`.
-3. Mirror the hierarchy from `Nodes` (`ElementId`, `ParentId`, `Local`/`World`).
-4. Build materials from `MeshDraw` fields, not from `MaterialComponent`.
-5. Implement `IUIRenderer.ApplyUI(UIFrame)` if the renderer draws UI.
+1. Implement `V12.Rendering.IRenderer` and, when the device can be lost,
+   `IRendererLifecycle`.
+2. The host, not the renderer project, assigns a `FrameHost` (or another
+   `IRenderFramePipeline`) to the root. `V12Tick` calls it after the simulation.
+   Do not register a renderer under a registry key, do not capture from
+   `GameRoot` inside the renderer, and do not take `GameRoot`/`World` in the
+   renderer library.
+3. Realize every view and draw item the frame gives you, with the placement the
+   frame gives you.
+4. Build materials from `MaterialDesc` and its parameters, never from
+   `MaterialComponent`.
+5. UI arrives as ordinary draw items. A new backend does not implement
+   `IUIRenderer`; the host captures UI through `IUiSource` and the producer.
 6. Implement `IViewportRegistry` (required): view id, rect, camera matrices,
    world id and layer mask for tools and the editor.
-7. Keep packets immutable after capture and apply them on the render thread.
+7. Frames are immutable. Release every accepted lease exactly once.
 8. Never walk the world tree from the render thread.
 
-For Paper, register `V12.Paper.PaperRegistration.Register(root)` in the host and
-let `V12.Paper.ProwlPaperRenderer` produce the `PaperFrame` your backend uploads.
-Do not auto-register Paper from the engine.
+For Paper, the host opts in with `V12.Paper.PaperRegistration.Register(root)` and
+passes the Paper source to the producer. Do not auto-register Paper from the
+engine.
 
 ## Per-backend notes
 

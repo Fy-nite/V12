@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using V12.Core.Diagnostics;
 
 namespace V12.Gravity
 {
@@ -139,6 +140,8 @@ namespace V12.Gravity
         /// </summary>
         public static OrbitalState Propagate(OrbitalState state, double deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Gravity.Orbital.Propagate", V12Profiler.Colors.Physics);
+
             if (deltaTime == 0) return state;
 
             var r0Vector = state.Position;
@@ -270,6 +273,8 @@ namespace V12.Gravity
 
         private static OrbitalState PropagateNumerically(OrbitalState state, double deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Gravity.Orbital.PropagateNumerically", V12Profiler.Colors.Physics);
+
             double period = state.Period;
             double reference = double.IsInfinity(period) ? Math.Abs(deltaTime) : period;
             int steps = (int)Math.Clamp(Math.Ceiling(Math.Abs(deltaTime) / Math.Max(reference / 1024, 1e-3)), 1, 4096);

@@ -59,6 +59,10 @@ Follow these in gameplay code:
    frame interpolation.
 8. **Seed deliberately.** Call `SetSimulationSeed` or `ResetSimulation` at
    session or replay start.
+9. **Derive in-universe dates from `SimulationTick`.** Never from `DateTime.Now`
+   or `Time.Now`, and never from seconds accumulated per frame. A Gregorian
+   calendar is fine as long as it is a pure function of the tick. Full recipe:
+   [`CONTRACT_TIME_AND_CALENDARS.md`](CONTRACT_TIME_AND_CALENDARS.md).
 
 ```csharp
 gameRoot.SetSimulationSeed(1234);
@@ -141,7 +145,39 @@ Legacy files with `<TransformComponent>` still load, but the node is converted
 to `LocalTransform` and is not attached. A legacy four-value quaternion is also
 accepted.
 
+### More WorldML
+
+[`WORLDML.md`](WORLDML.md) is the full reference: every node, attribute, dialect
+and round-trip rule. The short version:
+
+- **Elements** take `name`, `description`, `uid` (a pinned GUID), and
+  `template`. Any other attribute is a `${key}` override for the template.
+- **Components** have three equivalent forms: `<Component type="X" />`, the
+  terse `<XComponent />`, and the legacy `<Component><Type>X</Type>…`.
+- A nested element whose name ends in `Component` must be wrapped in an explicit
+  `<Element>` or it is parsed as a component.
+- **Values** come from attributes, `<Property name="X" value="1" />`, or direct
+  leaf children `<X>1</X>`. Vectors and colours need a `<Value>` block;
+  `Position="1,2,3"` on one attribute does nothing.
+- **Lists** are filled from a block named after the property, with `<Item>`
+  children, or from `PropertyName="a,b"` for `List<string>` (for example
+  `Tabs="a,b"`).
+- **References** are selector strings: `Door B`, `Doors/Door B`, `Door B[2]`,
+  `@uid`, and `Door B#PortalComponent` for a component.
+- **Templates** live in `<Templates><Template name="crate">` or a `templates/`
+  folder, and expand with `template="crate"` or `<Instance template="crate" />`.
+  Overrides are `${key}`; a missing key becomes `0`. In the editor, save a
+  selection as a template (hierarchy footer's **Save as Template**) and place
+  templates from the Element menu or by dragging them into the viewport.
+- **Saving** writes only simple and representable values, drops runtime and
+  render state, and writes rotation back as XYZ degrees. No ids are written, so
+  rebind by name, path or tag after a load.
+
 ## 5. Components
+
+For the scene-authoring catalogue - type names, properties, defaults and units -
+see [`COMPONENT_REFERENCE.md`](COMPONENT_REFERENCE.md). This section covers the
+component lifecycle and authoring rules.
 
 Lifecycle:
 
@@ -165,6 +201,38 @@ public sealed class SpinComponent : ComponentBase
 ```
 
 Keep per-tick work deterministic and avoid host-frame assumptions.
+
+### One of a role: `ExclusiveGroup`
+
+`[ComponentEntry]` metadata drives the Add Component menu. `SingleInstance`
+stops a second copy of the *same* type. When several different types fill one
+role, give them the same `ExclusiveGroup`:
+
+```csharp
+[ComponentEntry("GAMEPLAY", "Walk Mode", ExclusiveGroup = "PlayerMotion")]
+public sealed class WalkModeComponent : ComponentBase { }
+
+[ComponentEntry("GAMEPLAY", "Fly Mode", ExclusiveGroup = "PlayerMotion")]
+public sealed class FlyModeComponent : ComponentBase { }
+```
+
+Adding the second one throws `InvalidOperationException` from
+`ComponentRules.EnsureExclusiveGroup`, whichever path adds it: `Element.AddComponent`,
+the `IWorldElement` default, WorldML parsing, scene commands, or network sync.
+The scene fails at load rather than running with two writers.
+
+Built-in groups:
+
+| Group | Members |
+|---|---|
+| `PlayerMotion` | `PlayerRigComponent`, `PlayerMotorComponent`, `LocomotionComponent` |
+
+That is how the legacy motor and the rig are kept apart: migrate an element by
+removing the old mover, not by stacking both. A group is per element, so
+`PlayerMotorComponent` on `Player` and `LocomotionComponent` on `PlayerBody` (as
+`PhysicsPlayground` does) still coexist.
+
+`SingleInstance` is menu metadata only; `ExclusiveGroup` is enforced at runtime.
 
 ## 6. SyncValue
 
@@ -275,7 +343,33 @@ Rules:
   `WorldId`.
 - Use `Uid` or selector references when an element must survive renames.
 
-## 9. Common recipes
+## 9. Launch arguments
+
+A gamepak reads its own switches from
+`GameRoot.Instance.LaunchArguments`. The host parses the process arguments once;
+NovaV2 replaces the value with Godot's user-argument view before gamepaks
+initialize, so both `--host` and `-- --host` work.
+
+```csharp
+var args = GameRoot.Instance?.LaunchArguments ?? LaunchArguments.Empty;
+
+bool hosting  = args.GetBool("host");
+string? join  = args.Get("join");
+int port      = args.GetInt("port", 7777);
+string mode   = args.Get("mode", hosting ? "host" : "client");
+```
+
+Supported forms are `--key value`, `--key=value`, `-k value`, and a bare `--key`
+which reads as `true`. Names are case insensitive and leading dashes are
+ignored. `--` ends option parsing; the rest is `Positional`. Unknown tokens are
+kept in `Positional` rather than discarded.
+
+NovaV2 already consumes `--game`, `--pak`, `--world`, `--xr`, `--audio-device`,
+`--input-device` and `--no-mic`; a gamepak is free to read the rest. There is no
+interface to implement and no registry key to remember: the object is on the
+root.
+
+## 10. Common recipes
 
 Spawn a box:
 
@@ -301,41 +395,50 @@ Spawn a player:
 world.SpawnPlayer3D(new Vector3(0f, 1.5f, 0f));
 ```
 
-### Shared desktop/XR player motor
+### Shared desktop/XR player
 
 For a player that works on desktop and in a headset, use
-`V12.Basic.Player.PlayerMotorComponent` instead of the older `PlayerComponent`.
-It expects a floor rig named `Player` with a separate capsule body named
-`PlayerBody` (the VR-friendly split), drives the body through its
-`LocomotionComponent`, and supports a single-element body as a fallback.
+`V12.Basic.Player.PlayerRigComponent` on the body element and
+`PlayerViewRigComponent` on the floor rig. The rig owns intent, look and the
+body; the view rig only follows the body with the camera and XR origin.
 
 ```xml
 <Element name="Player">
-  <Component type="PlayerMotorComponent" BodyElementName="PlayerBody" />
-  <!-- DesktopCamera and XRRig children -->
+  <LocalTransform>
+    <Position>0,0,2</Position>
+  </LocalTransform>
+  <Component type="PlayerViewRigComponent" BodyElementName="PlayerBody" />
+  <Element name="DesktopCamera">
+    <Component type="CameraComponent" Projection="Perspective" Fov="70" IsCurrent="True" />
+  </Element>
+  <!-- XRRig with XRRoot, Head and Hands -->
 </Element>
 <Element name="PlayerBody">
-  <Component type="RigidBodyComponent" />
-  <Component type="LocomotionComponent" UseExternalVelocity="True" />
-  <Component type="ColliderComponent" Shape="Capsule" />
-  <Component type="PhysicsBodyComponent" BodyType="Dynamic" LockRotation="True" />
+  <LocalTransform>
+    <Position>0,0.9,2</Position>
+  </LocalTransform>
+  <Component type="RigidBodyComponent" Mass="1" CanSleep="False" />
+  <Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+  <Component type="PhysicsBodyComponent" BodyType="Dynamic" LockRotation="True"
+             GroundProbeDistance="1" />
+  <Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" />
   <!-- capsule mesh -->
 </Element>
 ```
 
-Movement speed is shaped by an ADSR envelope:
+The full annotated version, including the spawn pose and the input flags, is
+[`PLAYER_RIG.md#quick-start-a-working-player`](PLAYER_RIG.md#quick-start-a-working-player).
 
-| Property | Meaning |
-|---|---|
-| `Attack` | Seconds to ramp from rest to full input speed. |
-| `Decay` | Seconds to settle from full speed to `Sustain`. |
-| `Sustain` | Fraction of top speed held while input stays pressed. |
-| `Release` | Seconds for the release tail to reach zero; the last direction is kept during the tail. |
+The rig picks the body step from the physics body: velocity for a character
+controller, a capped impulse for a dynamic capsule. `ExternalVelocity` carries a
+moving platform; `ResetRequested` fires after `ResetToSpawn`;
+`AddTrackedOffset` feeds room-scale headset travel through the body step.
+`AutoInputSource` uses XR when the host reports `XRTrackingService`, desktop
+otherwise.
 
-The motor also handles mouse/XR look, keyboard/gamepad/XR movement, jump,
-smooth XR turn with `TurnDeadzone`, room-scale head offsets, floor-rig sync and
-fall reset. `ExternalVelocity` carries a moving platform; `ResetRequested` lets
-a game reset its own world state when the motor resets.
+`PlayerMotorComponent` is the older single-element mover. It still works, but it
+shares the `PlayerMotion` exclusive group with the rig, so a scene can hold one or
+the other, never both.
 
 `MovementEnvelope` is reusable on its own when a game owns its movement math, as
 `MultiplayerDemo` does for its deterministic host/client step.
@@ -415,6 +518,11 @@ actions (`Action="pulse"`) that a script registers with `UiActions.Register`.
 Its README lists which components still need code and which behave as
 approximations in the Paper backend.
 
+`CanvasComponent.Interactive` defaults to **true**, so a decorative HUD swallows
+pointer events across its rect unless you set `Interactive="false"`. A HUD with
+no buttons should opt out, or right-click capture and gameplay clicks stop working
+over the HUD. The VoxelPlanet crosshair and the PhysicsPlayground HUD both do.
+
 `V12-Samples/PhysicsPlayground` is the ground-physics sample: a dynamic player
 capsule, static level geometry, a rotated ramp, a continuous kinematic platform,
 trigger volumes, mass-varied grabbable props and a throw-scoring bin. It uses
@@ -449,6 +557,50 @@ once and cache the answer. NovaV2 registers it as `IMouseCapture` and wires the
 Escape key to the same toggle, so `CaptureChanged` is the single source of truth
 for a pause menu. While released, accumulated mouse-look delta is discarded, so
 re-capturing never snaps the view.
+
+### Window and performance
+
+`IWindowService` is the renderer-neutral window surface. NovaV2 registers it as
+`"IWindowService"`; resolve it through `GameRoot.Window`:
+
+```csharp
+var window = GameRoot.Instance.Window;
+window?.SetTitle("My Game");
+window?.TrySetResolution(1920, 1080);
+
+int width = window?.Width ?? 0;
+int height = window?.Height ?? 0;
+```
+
+The service is optional, and the resolution members are default interface
+members, so older hosts still compile and return false/0.
+
+`IPerformanceSettings` controls the host frame cap and vsync:
+
+```csharp
+var performance = GameRoot.Instance.PerformanceSettings;
+if (performance != null)
+    performance.TargetFps = 144; // 0 = uncapped; NovaV2 defaults to 60
+```
+
+NovaV2 defaults to 60 FPS. `--max-fps <n>` overrides it at launch. XR
+temporarily uncaps the loop so the headset owns pacing, then restores the
+desktop cap when XR stops.
+
+The UI design surface does not re-layout when the window changes.
+`IUiPresentation` selects how it is mapped:
+
+```csharp
+using V12.Rendering;
+
+GameRoot.Instance.UiPresentation?.ScaleMode = UiScaleMode.DesignSizeCentered;
+```
+
+- `Stretch` fills the window. This is the default and what the editor uses.
+- `DesignSizeCentered` keeps the design resolution at native pixel size and
+  centres it, with the window clear around it.
+- `KeepAspect` and `KeepAspectCentered` scale uniformly while preserving the
+  aspect ratio.
 
 ### Custom material shaders
 
@@ -531,44 +683,39 @@ the component every frame, so they are safe to animate.
 
 ### Static 3D models
 
-Use `ModelInstance` when the file's node hierarchy and per-part materials
-should survive as elements, or `MeshAsset` for one flattened mesh:
+Importing builds a tree of ordinary elements: the file's nodes become elements,
+every mesh part becomes `StaticMesh` + `MeshRendererComponent` +
+`MaterialComponent`, and the root carries a deletable `ModelInstance` metadata
+component.
 
 ```csharp
 var desk = new Element("Desk");
 desk.SetPosition(3f, 0.575f, -3.6f);
 desk.SetRotation(0f, -28f, 0f);
 desk.AddComponent(new ScaleComponent(0.5f));
-desk.AddComponent(new ModelInstance("v12://samples/Desk.glb"));
 world.AddElement(desk);
+
+ModelImporter.Import(desk, "v12://samples/Desk.glb");
 ```
 
-Paths resolve through mounts, so `v12://` URIs work for gamepak and sample
-content alike. See [`MODEL_LOADING.md`](MODEL_LOADING.md) for hierarchy vs
-flattening, materials from the file, embedded textures, triplanar fallback and
-import conventions.
+The imported tree is scene content, so it saves and reloads normally; only the
+source path, transforms and materials are written. Paths resolve through mounts,
+so `v12://` URIs work for gamepak and sample content alike. See
+[`MODEL_LOADING.md`](MODEL_LOADING.md) for materials from the file, embedded
+textures, triplanar fallback and import conventions.
 
 ### Skinned and animated characters
 
-The `V12.Skeletal` module provides a manager (rig, clips, parts) and a player
-(clip, time, speed, pause):
+The importer builds the rig and the skinned parts, and `V12.Skeletal` runs them:
 
 ```csharp
 var character = new Element("Character");
 character.SetPosition(0f, 0f, 0f);
-
-character.AddComponent(new SkeletalManagerComponent
-{
-    AssetPath = "v12://Assets/CesiumMan.glb",
-});
-
-character.AddComponent(new SkeletalPlayerComponent
-{
-    PlayOnLoad = "Walk",     // empty plays the manager's first clip
-    LoopOnLoad = true,
-});
-
 world.AddElement(character);
+
+// Adds SkeletalManagerComponent + SkeletalPlayerComponent on the root, then
+// SkinnedMeshComponent + SkinnedMeshRendererComponent + MaterialComponent per part.
+ModelImporter.Import(character, "v12://Assets/CesiumMan.glb");
 ```
 
 Playback lives on the player, including time-based seeking:
@@ -581,15 +728,15 @@ player.Pause();
 player.Resume();
 ```
 
-The runtime backend (`ISkeletalAnimator`) and importer (`ISkeletalAssetImporter`)
-are swappable by name; the default is Prowl.Motion + Prowl.Clay. See
+The runtime backend (`ISkeletalAnimator`) is swappable by name; the default is
+Prowl.Motion. Import is Assimp, shared with static models. See
 [`ANIMATION.md`](ANIMATION.md) for the components, bone attachment and the full
 asset model.
 
 
 
 
-## 10. Pitfalls
+## 11. Pitfalls
 
 - Do not add a TransformComponent. It no longer exists.
 - Do not use render delta in gameplay.
@@ -599,9 +746,12 @@ asset model.
 - Do not add `[BsonIgnore]` to `SyncValue<T>` properties.
 - Do not rely on structural changes made mid-tick being visible in the same tick.
 
-## 11. Related docs
+## 12. Related docs
 
 - [`CHANGELOG.md`](CHANGELOG.md)
+- [`WORLDML.md`](WORLDML.md)
+- [`CONTRACT_TIME_AND_CALENDARS.md`](CONTRACT_TIME_AND_CALENDARS.md)
+- [`CONTRACT_BINDINGS_PACKAGE.md`](CONTRACT_BINDINGS_PACKAGE.md)
 - [`../V12-Engine/Docs/SIMULATION_TIMING.md`](../V12-Engine/Docs/SIMULATION_TIMING.md)
 - [`../V12-Engine/Docs/SYNC_VALUE_GUIDE.md`](../V12-Engine/Docs/SYNC_VALUE_GUIDE.md)
 - [`../V12-Engine/Docs/WORLDML_BINDINGS.md`](../V12-Engine/Docs/WORLDML_BINDINGS.md)

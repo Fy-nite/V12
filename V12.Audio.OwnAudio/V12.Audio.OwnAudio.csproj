@@ -17,7 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="$(V12AudioProject)" />
-    <PackageReference Include="OwnAudioSharp" Version="4.0.12" />
+    <PackageReference Include="OwnAudioSharp" Version="$(OwnAudioSharpVersion)" />
   </ItemGroup>
 
 </Project>

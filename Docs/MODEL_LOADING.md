@@ -1,50 +1,156 @@
 # 3D model loading
 
-V12 imports model files in the engine, not in a renderer. The same importer
-feeds every host, and the resulting geometry goes through the ordinary mesh
-path (`IMeshRenderable` → render packet → draws), so a model behaves like any
-other scene element.
+V12 imports model files in the engine, not in a renderer. Assimp is the single
+importer: static meshes, skinned meshes and animation clips all come through
+`ModelLoader`, and the result is ordinary scene content (`StaticMesh` or
+`SkinnedMeshComponent` + a renderer + a material), so a model behaves like any
+other element.
 
 NovaV2 is the reference renderer. Pulsar (MonoGame) and Rockstar (Raylib) are
 discontinued but kept in the repo.
 
-## Two components, two shapes
+## Import is explicit
 
-| Component | Result | Use when |
-|---|---|---|
-| `ModelInstance` | The file's node hierarchy is rebuilt as elements; every mesh part becomes a child element with `StaticMesh` + `MaterialComponent` | The model should stay editable part by part, with its own transforms and per-part materials |
-| `MeshAsset` | The whole file is flattened into one triangle soup with the hierarchy baked into the vertices; the dominant material is used | One element should be a single mesh (simple props, import tools) |
-
-Both live in `V12-Engine/Components/Renderables` and accept `v12://`, `res://`
-or filesystem paths.
-
-## Quick start
-
-`ModelInstance` (recommended for authored models):
+The importer builds elements; it does not sit on a live component and rebuild
+them later. Call it once, keep the root, and edit the tree like any other scene
+content.
 
 ```csharp
 var desk = new Element("Desk");
 desk.SetPosition(3.0f, 0.575f, -3.6f);
 desk.SetRotation(0f, -28f, 0f);
 desk.AddComponent(new ScaleComponent(0.5f));
-desk.AddComponent(new ModelInstance("v12://samples/Desk.glb"));
 world.AddElement(desk);
+
+Element model = ModelImporter.Import(desk, "v12://samples/Desk.glb");
 ```
 
-`MeshAsset` (single mesh):
+`Import` returns the root it created under `desk`. The root carries a
+`ModelInstance` metadata component, and the parts below it are persistent
+elements.
 
 ```csharp
-var rock = new Element("Rock");
-rock.AddComponent(new MeshAsset("v12://Models/rock.glb"));
-world.AddElement(rock);
+public sealed class ModelImportOptions
+{
+    public bool TriplanarFallback { get; set; } = true;
+    public float AnimationSampleRate { get; set; } = 30f; // recorded; clips sample at 30 Hz
+    public bool AddSkeletalPlayer { get; set; } = true;
+    public bool AutoPlayFirstClip { get; set; } = true;
+}
 ```
 
-That is the whole API surface for loading. The rest of this document is what
-the importer does with the file.
+If the file cannot be resolved, the importer logs the failure and leaves the
+root in place without parts. It does not throw into gameplay code.
 
-The NovaV2 demo world loads `v12://samples/Desk.glb` this way. For desktop
-testing launch the host with `--xr-mode off` (see the sample READMEs, e.g.
-[`V12-Samples/UiShowcase`](../V12-Samples/UiShowcase/README.md)).
+## What gets created
+
+Static model:
+
+```xml
+<Element name="Desk">
+  <LocalTransform>...</LocalTransform>
+  <Component type="ModelInstance" AssetPath="v12://samples/Desk.glb" ModelName="Desk" />
+
+  <Element name="Desk_top">
+    <Component type="StaticMesh" SourcePath="v12://samples/Desk.glb" PartIndex="3" />
+    <Component type="MeshRendererComponent" />
+    <Component type="MaterialComponent" R="0.7" ... />
+  </Element>
+</Element>
+```
+
+Skinned model:
+
+```xml
+<Element name="Character">
+  <Component type="ModelInstance" AssetPath="v12://Assets/CesiumMan.glb" ModelName="CesiumMan" />
+  <Component type="SkeletalManagerComponent" AssetPath="v12://Assets/CesiumMan.glb" AutoPlay="True" />
+  <Component type="SkeletalPlayerComponent" LoopOnLoad="True" />
+
+  <Element name="CesiumMan">
+    <Component type="SkinnedMeshComponent" PartIndex="0" />
+    <Component type="SkinnedMeshRendererComponent" />
+    <Component type="MaterialComponent" ... />
+  </Element>
+</Element>
+```
+
+No vertex arrays, bone streams or binary payloads are written to WorldML. The
+source reference is the durable part; geometry is re-fetched when the world
+loads.
+
+## `ModelInstance` is metadata
+
+`ModelInstance` records where the tree came from and how it was imported:
+
+| Member | Purpose |
+|---|---|
+| `AssetPath` | Source path (`v12://`, `res://` or a file path) |
+| `ModelName` | Name the tree was imported under |
+| `TriplanarFallback` | Whether parts without UVs were projected at import |
+| `SampleRate` | Animation sample rate requested at import |
+
+It owns nothing. Delete it and the imported elements stay, save and reload
+normally. It exists for provenance, reimport tooling and inspectors.
+
+Changing `AssetPath` does **not** rebuild anything. Reimport explicitly:
+
+```csharp
+element.RemoveChild(oldRoot);
+Element refreshed = ModelImporter.Import(element, newPath);
+```
+
+## Static parts
+
+`StaticMesh` is the mesh resource for one part:
+
+| Member | Meaning |
+|---|---|
+| `SourcePath` | Model the part came from |
+| `PartIndex` | Index into the model's flat part list |
+| `MeshPoints`, `MeshUvs`, `MeshNormals`, `MeshTangents`, `Indices` | Runtime arrays, filled from the source on first read when empty |
+| `Material` | Legacy Assimp material; imported parts use `MaterialComponent` instead |
+
+`MeshRendererComponent` is the draw entry. `GameRoot` prefers it over a bare
+mesh component, so one element is one draw. The old `type="MeshRenderer"` name
+still resolves through `[ComponentAlias("MeshRenderer")]`.
+
+Each part is a normal element. Replace its material, reparent it, or toggle it:
+
+```csharp
+var part = desk.Children.First(child => child.Name == "Desk_top");
+part.AddComponent(new MaterialComponent { ShaderUri = "shader://game/wood" });
+```
+
+`MaterialComponent` is the only material path. It wins over anything the file
+authored, and the importer stamps one on every part so an imported surface never
+falls back to a flat default.
+
+Scale advice: glTF is authored in metres. Check the model's raw bounds (the
+`Desk.glb` sample is about 4 x 2.3 x 2.1 units) and use `ScaleComponent` rather
+than editing the file.
+
+## Skinned parts
+
+The importer splits a skinned model into a rig and parts:
+
+- `SkeletalManagerComponent` owns the bone table, clips and animator.
+- `SkeletalPlayerComponent` owns per-character clip/time/speed/pause state.
+- `SkinnedMeshComponent` references one part of the manager's skeleton asset by
+  `PartIndex`.
+- `SkinnedMeshRendererComponent` implements `ISkinnedMeshRenderable` and reads
+  the pose the manager publishes.
+
+The manager no longer generates or owns the part elements. An imported skinned
+tree is saved like any other scene, and `SkeletalManagerComponent` only reloads
+the rig.
+
+If a `SkinnedMeshComponent` has no explicit manager, it resolves one from its
+element or its parent element, which covers the normal imported layout.
+
+`V12.Skeletal` no longer imports files. Assimp produces the engine's
+`SkeletonAsset`, and the module builds only the runtime (animator, backends, IK,
+components). Clips are sampled at 30 Hz by the importer.
 
 ## Asset paths and mounts
 
@@ -74,66 +180,31 @@ For `.v12pak` content, models ship under `assets/meshes/` and are addressed
 through the pack's manifest. See
 [`../V12-Engine/Docs/v12pak-spec.md`](../V12-Engine/Docs/v12pak-spec.md).
 
-## `ModelInstance`
+## Textures
 
-`ModelInstance` keeps the model's own structure:
+Embedded images are extracted once into a per-user cache and referenced by a
+logical URI, so a world saved on one machine resolves on another:
 
-- every file node becomes an `Element` with its local transform;
-- every mesh part becomes a child element with a `StaticMesh` and, when the
-  file authored one, a `MaterialComponent`;
-- node names are preserved, so parts stay findable in the hierarchy;
-- the generated root carries `NonPersistentComponent`, which covers the whole
-  generated subtree, so parts are never saved to WorldML or replicated. Only
-  the asset path is persisted; the tree is rebuilt on load.
+- Windows: `%LOCALAPPDATA%/V12/models/v1/textures/`
+- macOS: `~/Library/Caches/V12/models/v1/textures/`
+- Linux: `$XDG_CACHE_HOME/V12/models/v1/textures/` or `~/.cache/...`
 
-### Options
+The file name is the SHA-256 of the image bytes plus the guessed extension, so
+the same image shared by two models is written once. Material texture slots store
+`v12://cache/models/v1/textures/<sha>.png`; `V12AssetResolver` mounts that
+`cache` root automatically. The cache is disposable: delete it and the next
+import regenerates what is missing.
 
-| Member | Default | Purpose |
-|---|---|---|
-| `AssetPath` | — | `v12://`, `res://` or file path. Changing it discards and rebuilds the generated elements |
-| `BuildHierarchy` | `true` | `false` flattens the file into one mesh under the owner, using the dominant material |
-| `TriplanarFallback` | `true` | Projects textures on parts that carry no UV set, instead of sampling one texel |
-| `Materials` | read-only | Materials discovered in the file, in file order |
-| `GeneratedElements` | read-only | The elements built for the current asset |
-| `Rebuild()` | — | Rebuilds from the current path (safe while the owner is in a world) |
+Loose images resolve relative to the model file and are stored as absolute
+paths. Embedded and loose paths both go through the normal texture loader later.
 
-The owner's transform is the model's placement. Node transforms come from the
-file. If a node matrix cannot be decomposed into translation/rotation/scale
-(shear or mirror), the importer keeps the translation so the part still lands
-in the right place.
+A texture that fails to load is warned once per path by the host and the slot is
+left empty; the material still draws.
 
-### Editing a loaded model
-
-Each part is an ordinary element, so you can replace its material, reparent it,
-or toggle it:
-
-```csharp
-var part = desk.Children.First(child => child.Name == "Desk_top");
-part.AddComponent(new MaterialComponent { ShaderUri = "shader://game/wood" });
-```
-
-Rebuilding (`AssetPath` setter or `Rebuild()`) discards generated elements, so
-edits to parts are not preserved across a rebuild. Apply runtime overrides from
-a system if they need to survive asset swaps.
-
-Scale advice: glTF is authored in metres. Check the model's raw bounds (the
-`Desk.glb` sample is about 4 × 2.3 × 2.1 units) and use `ScaleComponent` rather
-than editing the file.
-
-## `MeshAsset`
-
-`MeshAsset` is a single `IMeshRenderable`:
-
-- `MeshPoints`, `MeshUvs`, `MeshNormals`, `MeshTangents`, `Indices` are the
-  flattened file, every node transform applied;
-- the dominant material (the one used by the most triangles) supplies
-  `AlbedoColor`, `Metallic`, `Roughness` and the texture slots through
-  `IModelMaterialSource`;
-- an element's own `MaterialComponent` still wins; `MeshAsset` only fills the
-  gap when the element has none.
-
-Use it when parts do not matter. A flattened model loses per-part materials and
-per-node transforms, but it is one draw instead of many.
+NovaV2's loader decodes PNG, JPEG, WebP, BMP, TGA, KTX, DDS, EXR and SVG.
+Compressed container formats such as KTX2 are not handled by the embedded
+extractor (it writes PNG/JPEG/WebP/BMP/TGA/DDS/EXR-style payloads); export PNG
+or JPEG for portable embedded textures.
 
 ## Materials authored in the file
 
@@ -141,7 +212,7 @@ per-node transforms, but it is one draw instead of many.
 
 | File value | Component field |
 |---|---|
-| Base colour / diffuse × opacity | `R`, `G`, `B`, `A` |
+| Base colour / diffuse x opacity | `R`, `G`, `B`, `A` |
 | Metallic / roughness factors | `Metallic`, `Roughness` |
 | Emissive colour + strength | `EmissionR/G/B`, `EmissionEnergy` |
 | Normal scale | `NormalScale` |
@@ -162,28 +233,12 @@ glTF packs metallic (blue) and roughness (green) into one image. The importer
 binds that file to both slots and the backend reads the right channel per slot;
 NovaV2 documents this in its material path.
 
-## Textures
-
-- **Embedded images** are extracted once into
-  `%TEMP%/v12/modeltextures/<sha256>` with a guessed extension, so the same
-  image shared by two models is written once. Only compressed embedded payloads
-  are extracted; an uncompressed embedded image yields no texture slot.
-- **Loose images** resolve relative to the model file and are stored as
-  absolute paths. Embedded and loose paths both go through the normal texture
-  loader later, so `v12://`/`res://` resolution still applies where relevant.
-- A texture that fails to load is warned once per path by the host and the slot
-  is left empty; the material still draws.
-
-NovaV2's loader decodes PNG, JPEG, WebP, BMP, TGA, KTX, DDS, EXR and SVG.
-Compressed container formats such as KTX2 are not handled by the embedded
-extractor (it writes PNG/JPEG/WebP/BMP/TGA/DDS/EXR-style payloads); export
-PNG or JPEG for portable embedded textures.
-
 ## Import conventions
 
 `ModelLoader` imports with Assimp (`AssimpNetter`) and normalises the result:
 
 - `Triangulate` + `JoinIdenticalVertices`; non-triangle faces cannot survive.
+- `LimitBoneWeights`, so each vertex carries at most four influences.
 - No global UV flip. OBJ and DAE author V bottom-up, so their V is flipped;
   glTF and FBX stay top-down, matching Godot/Vulkan.
 - Normals are normalised; meshes without authored normals have them derived by
@@ -191,7 +246,7 @@ PNG or JPEG for portable embedded textures.
 - Tangents are computed from the chosen UV set (Lengyel), Gram-Schmidt against
   the normal, with the binormal sign packed into `w`.
 - Node matrices are transposed from Assimp into the row-vector convention V12
-  uses everywhere (`local × parent`).
+  uses everywhere (`local x parent`).
 - An `AssimpContext` is created and disposed per import, so no native memory is
   retained.
 
@@ -200,38 +255,33 @@ Supported extensions: `glb`, `gltf`, `obj`, `fbx`, `dae`, `ply`, `stl`, `3ds`,
 
 ## Animated and skinned models
 
-`ModelInstance` and `MeshAsset` load **static geometry**. They ignore animation
-clips, skins and morph targets in the file. For characters and animated props,
-use the `V12.Skeletal` module, which imports through Prowl.Clay and drives a
-skeleton at runtime:
+Bones, inverse binds, skin weights and node-channel clips come from the same
+Assimp import. The importer:
+
+- builds the bone table from the node tree plus `Mesh.Bones`;
+- folds non-bone ancestors into each bone's reference local;
+- transposes `Bone.OffsetMatrix` into the inverse bind;
+- maps clips to bones by node name and samples them at 30 Hz;
+- computes skinned bounds from the reference pose.
+
+`SkeletalPlayerComponent` drives playback:
 
 ```csharp
-character.AddComponent(new SkeletalManagerComponent
-{
-    AssetPath = "v12://Assets/CesiumMan.glb",
-    SampleRate = 30f,
-});
-
-character.AddComponent(new SkeletalPlayerComponent
-{
-    PlayOnLoad = "Walk",
-    LoopOnLoad = true,
-});
-
+player.Play("Walk", loop: true);
 player.Time = 0.75f;   // seek
 ```
 
-See [`ANIMATION.md`](ANIMATION.md) for clips, bone attachments and the full
-component list. The runnable sample is
+See [`ANIMATION.md`](ANIMATION.md) for clips, bone attachments and IK. The
+runnable sample is
 [`V12-Samples/SkinnedCharacter`](../V12-Samples/SkinnedCharacter/README.md).
 
 ## Editor and WorldML
 
-Both components expose an `AssetPath` inspector field restricted to the model
-extensions above, so project pickers can offer model assets. `ModelInstance`
-also lists the file's materials read-only in the inspector.
+`ModelInstance`, `StaticMesh` and the skeletal components expose `AssetPath` (or
+`SourcePath`) inspector fields restricted to the model extensions above.
 
-WorldML instantiates components by type name, so a model is just a component:
+WorldML instantiates components by type name, and the imported tree is normal
+scene content:
 
 ```xml
 <Element name="Desk">
@@ -241,39 +291,49 @@ WorldML instantiates components by type name, so a model is just a component:
     <Scale>0.5,0.5,0.5</Scale>
   </LocalTransform>
   <Component type="ModelInstance" AssetPath="v12://samples/Desk.glb" />
+  <Element name="Desk_top">
+    <Component type="StaticMesh" SourcePath="v12://samples/Desk.glb" PartIndex="0" />
+    <Component type="MeshRendererComponent" />
+    <Component type="MaterialComponent" R="0.7" G="0.5" B="0.3" />
+  </Element>
 </Element>
 ```
 
-Only the component and its asset path are saved. The generated part elements
-are marked non-persistent and are rebuilt every load.
+Only source references, transforms and materials are saved. `StaticMesh` refills
+the arrays from the source when the world loads.
+
+The old `MeshAsset` component is gone. `type="MeshRenderer"` still loads through
+the alias and resolves to `MeshRendererComponent`.
 
 ## Lifecycle and performance
 
-- Import is synchronous and happens on first access (attach or first render
-  read). There is no background streaming.
-- Each `ModelInstance` caches its `ModelDocument` per component; `MeshAsset`
-  caches its flattened model. Disposing the component drops the cache.
-- The asset resolver caches `GetModelMaterials` scans per resolved path, so
-  editors can list materials without re-importing.
-- `ModelInstance` produces one element (and usually one draw) per mesh part.
-  Use `BuildHierarchy = false` or `MeshAsset` for background props with many
-  parts.
-- Generated geometry is derived data: do not sync it, save it, or hold live
-  part references across a rebuild.
+- Import is synchronous and explicit. `ModelImporter.Import` loads the file at
+  call time.
+- `ModelLoader` caches one `ModelDocument` per resolved path, shared by every
+  part. Call `ModelLoader.ClearCache()` after changing a model on disk or
+  reloading content.
+- `StaticMesh` re-fetches its part from the shared document on first read, so a
+  reloaded world pays one import, not one per part.
+- `ModelImporter` produces one element (and usually one draw) per mesh part.
+  Flatten a large prop in the source or add a dedicated merged mesh if the part
+  count is a problem.
+- Generated geometry is derived data: do not sync or save the arrays, and do not
+  hold live part references across a reimport.
 
 ## Limitations
 
-- Static loading only: clips, skins and morph targets are ignored; use
-  `V12.Skeletal`.
+- Static and skinned loading only. Morph targets are ignored.
+- Multiple skins in one file are merged into one bone table; a file with two
+  unrelated skeletons needs separate imports.
 - No LOD generation, instancing or mesh compression. Draco/meshopt-compressed
   glTF can fail to import depending on the Assimp build; export uncompressed if
   a file loads empty or throws.
 - Uncompressed embedded textures are skipped (compressed embedded images are
   extracted).
 - Node transforms that cannot decompose to TRS lose rotation/scale.
-- Flat mode keeps only the dominant material.
-- Import cost scales with file size and part count; large scenes should share
-  models by reusing a single imported element, not by importing per element.
+- One material per mesh part; Assimp's material split determines the parts.
+- Reparenting a `SkinnedMeshComponent` away from its manager element loses the
+  implicit manager reference unless `Manager` is set explicitly.
 
 ## Troubleshooting
 
@@ -284,12 +344,13 @@ are marked non-persistent and are rebuilt every load.
 | Textures look wrong on OBJ/DAE | V flip is format-specific; do not pre-flip on export |
 | Inside-out faces | Enable `DoubleSided` on the material or fix winding in the source |
 | Model invisible | Scale/position, camera near/far, or the host did not load a renderer that draws the mesh layer |
-| Animation does not play | `ModelInstance` is static; use `SkeletalManagerComponent` + `SkeletalPlayerComponent` |
-| Very slow first frame | Import is synchronous; preload before the first visible frame or flatten large props |
+| Animation does not play | Check `SkeletalManagerComponent.Asset`, the clip name, and that the parts carry `SkinnedMeshComponent` |
+| Skinned parts are static | The skeletal builder was not registered; load `V12.Skeletal` before importing |
+| Very slow first frame | Import is synchronous; preload before the first visible frame |
 
 ## Related documents
 
-- [`ANIMATION.md`](ANIMATION.md) — skeletal animation, clips, bone attachments
-- [`BUILDING_GAMES.md`](BUILDING_GAMES.md) — scene and gameplay cheatsheet
-- [`SHADERS.md`](SHADERS.md) — custom materials on imported parts
-- [`../V12-Engine/Docs/v12pak-spec.md`](../V12-Engine/Docs/v12pak-spec.md) — asset layout inside a pak
+- [`ANIMATION.md`](ANIMATION.md) - skeletal animation, clips, bone attachments
+- [`BUILDING_GAMES.md`](BUILDING_GAMES.md) - scene and gameplay cheatsheet
+- [`SHADERS.md`](SHADERS.md) - custom materials on imported parts
+- [`../V12-Engine/Docs/v12pak-spec.md`](../V12-Engine/Docs/v12pak-spec.md) - asset layout inside a pak

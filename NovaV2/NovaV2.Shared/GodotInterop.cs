@@ -12,8 +12,21 @@ internal static class GodotInterop
 {
     public static Vector3 ToGodot(NVector3 v) => new(v.X, v.Y, v.Z);
     public static Vector2 ToGodot(NVector2 v) => new(v.X, v.Y);
-    public static Color ToGodotColor(NVector3 v) => new(v.X, v.Y, v.Z, 1f);
-    public static Color ToGodotColor(NVector4 v) => new(v.X, v.Y, v.Z, v.W);
+
+    /// <summary>
+    /// Scene colors are authored in sRGB (hex values, 0..255 ramps, colour
+    /// pickers). Godot's 3D pipeline is linear and encodes the result back to
+    /// sRGB on output, so an authored colour has to be linearized on the way in
+    /// or every surface comes out roughly 2.5x too bright.
+    /// </summary>
+    public static float SrgbToLinear(float c)
+        => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+
+    public static Color ToGodotColor(NVector3 v) => new(
+        SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z), 1f);
+
+    public static Color ToGodotColor(NVector4 v) => new(
+        SrgbToLinear(v.X), SrgbToLinear(v.Y), SrgbToLinear(v.Z), v.W);
 
     public static Transform3D ToTransform(NMatrix4x4 m) => new(
         new Basis(

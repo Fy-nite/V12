@@ -1,593 +1,1344 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Numerics;
-using System.Runtime.CompilerServices;
+using V12.Core.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
 using R3D_cs;
 using Raylib_cs;
-using V12.Core;
 using V12.Core.Interfaces;
-using V12.Core.Interfaces.Renderer;
-using V12.Core.Rendering;
-using V12.Core.UI.Paper;
-using V12.Components;
+using V12.Rendering;
+using EngineViewportInfo = V12.Core.Rendering.ViewportInfo;
+using EngineViewportRegistry = V12.Core.Rendering.IViewportRegistry;
+using RendererInfo = V12.Core.Interfaces.Renderer.RendererInfo;
 using R3DCamera = R3D_cs.Camera;
 using R3DLight = R3D_cs.Light;
 using R3DLightType = R3D_cs.LightType;
 using R3DMaterial = R3D_cs.Material;
 using R3DMesh = R3D_cs.Mesh;
-using RlCamera3D = Raylib_cs.Camera3D;
+using RlBlendMode = Raylib_cs.BlendMode;
 using RlColor = Raylib_cs.Color;
 using RlProjection = Raylib_cs.CameraProjection;
-using DrawingColor = System.Drawing.Color;
-using V12CameraProjection = V12.Core.Interfaces.Renderer.CameraProjection;
-using V12LightType = V12.Core.Interfaces.Renderer.LightType;
+using RlRenderTexture = Raylib_cs.RenderTexture2D;
+using RlTexture = Raylib_cs.Texture2D;
+using V12MeshData = V12.Rendering.MeshData;
 
 namespace Rockstar
 {
-    public class R3DRenderer : IRenderer, IDisposable
+    /// <summary>
+    /// Raylib + R3D implementation of the backend-free <see cref="IRenderer"/>
+    /// contract. The host builds a frame with <c>RenderFrameProducer</c> and
+    /// submits it; this class owns resource uploads, frame realization and
+    /// presentation. It never reads the world, a component or a Paper frame.
+    ///
+    /// It also publishes the engine <see cref="EngineViewportRegistry"/>
+    /// snapshot (viewport rects + camera matrices) from each submitted frame,
+    /// mirroring NovaV2, so editor hosts can drive their scene-view cameras,
+    /// picking and gizmos against the views this renderer draws.
+    /// </summary>
+    public sealed class R3DRenderer : IRenderer, IRendererLifecycle, IRendererStatus, EngineViewportRegistry, IDisposable, IPartialTextureUpload
     {
-        private sealed class MeshEntry
+        private sealed class MeshRecord
         {
+            public ResourceHandle Handle;
             public R3DMesh Mesh;
-            public long Signature;
+            public MeshGeometry Geometry = new();
         }
 
-        private sealed class MaterialEntry
+        private sealed class TextureRecord
         {
-            public R3DMaterial Material;
-            public long Signature;
+            public ResourceHandle Handle;
+            public RlTexture Texture;
+            public RenderTargetHandle? Owner;
         }
 
-        private sealed class LightEntry
+        private sealed class ShaderRecord
+        {
+            public ResourceHandle Handle;
+            public ShaderProgram Program;
+            public SurfaceShader Custom;
+            public bool HasCustom;
+        }
+
+        private sealed class MaterialRecord
+        {
+            public ResourceHandle Handle;
+            public ShaderHandle Shader;
+            public MaterialDesc Desc;
+            public MaterialValue[] Parameters = Array.Empty<MaterialValue>();
+            public MaterialTextureBinding[] Textures = Array.Empty<MaterialTextureBinding>();
+        }
+
+        private sealed class RenderTargetRecord
+        {
+            public ResourceHandle Handle;
+            public RenderTargetDesc Desc;
+            public RlRenderTexture Target;
+            public TextureHandle Texture;
+        }
+
+        private sealed class LightRecord
         {
             public R3DLight Handle;
             public R3DLightType Type;
         }
 
-        private readonly Dictionary<IMeshRenderable, MeshEntry> _meshes = new();
-        private readonly Dictionary<long, MaterialEntry> _materials = new();
-        private readonly Dictionary<long, LightEntry> _lights = new();
+        private readonly object _lock = new();
+        private readonly Dictionary<uint, MeshRecord> _meshes = new();
+        private readonly Dictionary<uint, TextureRecord> _textures = new();
+        private readonly Dictionary<uint, ShaderRecord> _shaders = new();
+        private readonly Dictionary<uint, MaterialRecord> _materials = new();
+        private readonly Dictionary<uint, RenderTargetRecord> _targets = new();
+        private readonly Dictionary<long, LightRecord> _lights = new();
+        private readonly List<string> _diagnostics = new();
+        private readonly RaylibUiItemRenderer _uiRenderer;
+        private readonly Dictionary<string, byte> _warned = new(StringComparer.Ordinal);
 
-        private RenderPacket? _packet;
+        private RenderFrameLease? _frame;
+        private IReadOnlyList<EngineViewportInfo> _viewports = Array.Empty<EngineViewportInfo>();
         private R3DLight? _defaultLight;
-        private bool _defaultLightEnabled;
-        private string? _skyboxPath;
-        private Cubemap _skybox;
-        private AmbientMap _ambientMap;
-        private bool _hasAmbientMap;
-
-        private int _width;
-        private int _height;
+        private DeviceEpoch _epoch = DeviceEpoch.Initial;
+        private bool _lost;
         private bool _disposed;
-        private readonly Dictionary<long, RenderTexture2D> _viewportTargets = new();
+        private uint _nextId;
+
+        public R3DRenderer()
+        {
+            _uiRenderer = new RaylibUiItemRenderer();
+        }
+
+        public RendererCapabilities Capabilities { get; } = new(
+            RendererFeature.Fog |
+            RendererFeature.VolumetricFog |
+            RendererFeature.RenderTargets |
+            RendererFeature.Tonemap |
+            RendererFeature.Bloom |
+            RendererFeature.AutoExposure |
+            RendererFeature.Ssao |
+            RendererFeature.Ssil |
+            RendererFeature.Ssgi |
+            RendererFeature.Ssr |
+            RendererFeature.Dof);
+
+        public DeviceEpoch CurrentEpoch
+        {
+            get { lock (_lock) return _epoch; }
+        }
+
+        /// <summary>
+        /// Latest submitted frame's camera views (rects + matrices), one entry
+        /// per view with a positive id, in frame order. Reserved views with
+        /// non-positive ids (the screen-space UI view) are excluded, matching
+        /// NovaV2. Values are
+        /// copied out of the frame lease, so the snapshot stays valid after
+        /// the lease is released.
+        /// </summary>
+        public IReadOnlyList<EngineViewportInfo> Viewports
+        {
+            get { lock (_lock) return _viewports; }
+        }
+
+        public IReadOnlyList<string> Diagnostics
+        {
+            get { lock (_lock) return _diagnostics.ToArray(); }
+        }
+
+        public event Action<RendererDeviceEvent>? DeviceEvent;
 
         public bool LockMouse { get; set; }
 
-        public void ApplySnapshot(FrameSnapshot snapshot)
-        {
-        }
-
-        public RendererInfo GetAllInfo()
-        {
-            return new RendererInfo(
-                FPS: GetFPS(),
-                CurrentObjectsCount: _meshes.Count,
-                CurrentTextures: 0,
-                CurrentAudioSources: 0,
-                CurrentMaterials: _materials.Count,
-                CurrentLights: _lights.Count + (_defaultLight != null ? 1 : 0),
-                TotalMemoryUsage: 0);
-        }
-
         public int GetFPS() => Raylib.GetFPS();
-
-        public int GetScreenHeight() => Raylib.GetScreenHeight();
 
         public int GetScreenWidth() => Raylib.GetScreenWidth();
 
-        [Obsolete("use QueueItems instead of QueueItem for better performance")]
-        public void QueueItem(IRenderable item)
+        public int GetScreenHeight() => Raylib.GetScreenHeight();
+
+        public RendererInfo GetAllInfo()
         {
-            if (item is not IMeshRenderable mesh) return;
-            _packet ??= new RenderPacket();
-            long id = (mesh as ComponentBase)?.Owner?.Id ?? 0;
-            _packet.Meshes.Add(new MeshDraw
+            lock (_lock)
             {
-                ElementId = id,
-                ViewportId = 0,
-                Active = true,
-                Mesh = mesh,
-                Albedo = DrawingColor.White,
-                UvScale = Vector2.One,
+                return new RendererInfo(
+                    FPS: GetFPS(),
+                    CurrentObjectsCount: _meshes.Count,
+                    CurrentTextures: _textures.Count,
+                    CurrentAudioSources: 0,
+                    CurrentMaterials: _materials.Count,
+                    CurrentLights: _lights.Count + (_defaultLight is not null ? 1 : 0),
+                    TotalMemoryUsage: 0);
+            }
+        }
+
+        // ── Frame submission ────────────────────────────────────────────────────
+
+        public void Submit(RenderFrameLease frame)
+        {
+            using var _zone = V12Profiler.BeginZone("RockstarRenderer.Submit", V12Profiler.Colors.Renderer);
+
+            if (frame is null) throw new ArgumentNullException(nameof(frame));
+
+            RenderFrameLease? previous;
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                if (frame.Epoch != _epoch)
+                    RejectLocked($"Frame {frame.Sequence} belongs to {frame.Epoch}, current epoch is {_epoch}.");
+
+                var renderFrame = frame.Frame;
+                ValidateFrameLocked(renderFrame);
+                using (V12Profiler.BeginZone("RockstarRenderer.ApplySceneState", V12Profiler.Colors.Renderer))
+                    ApplySceneStateLocked(renderFrame);
+                PublishViewportsLocked(renderFrame);
+                previous = _frame;
+                _frame = frame;
+            }
+
+            previous?.Release();
+        }
+
+        /// <summary>
+        /// Rebuilds the <see cref="EngineViewportRegistry"/> snapshot from a
+        /// submitted frame. The producer only emits views it could resolve a
+        /// camera, target and surface rect for, so every published entry has
+        /// a camera. Mirrors NovaV2's ApplyViewsLocked mapping.
+        /// </summary>
+        private void PublishViewportsLocked(in RenderFrame frame)
+        {
+            var viewports = new List<EngineViewportInfo>();
+
+            foreach (var view in frame.Views.Span)
+            {
+                if (view.Id <= 0)
+                    continue;
+
+                viewports.Add(new EngineViewportInfo(
+                    view.Id,
+                    view.Viewport.X,
+                    view.Viewport.Y,
+                    view.Viewport.Width,
+                    view.Viewport.Height,
+                    true,
+                    view.View,
+                    view.Projection,
+                    view.WorldId,
+                    view.LayerMask,
+                    view.CameraElementId,
+                    view.Id));
+            }
+
+            _viewports = viewports;
+        }
+
+        /// <summary>
+        /// Draws the accepted frame. The host calls this from its Raylib frame
+        /// pump, after the simulation has submitted the frame.
+        /// </summary>
+        public void DrawFrame()
+        {
+            RenderFrameLease? lease;
+            lock (_lock)
+            {
+                if (_disposed) return;
+                lease = _frame;
+            }
+
+            if (lease is null)
+                return;
+
+            RenderFrame frame;
+            try
+            {
+                frame = lease.Frame;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            var views = frame.Views.Span.ToArray();
+            Array.Sort(views, (a, b) =>
+            {
+                int byPriority = a.Priority.CompareTo(b.Priority);
+                return byPriority != 0 ? byPriority : a.Id.CompareTo(b.Id);
             });
-        }
 
-        public void QueueItems(RenderPacket packet)
-        {
-            _packet = packet;
-            ReconcileMeshes(packet);
-            ReconcileMaterials(packet);
-            SyncLights(packet);
-            ApplyEnvironment(packet.Environment);
-        }
-
-        [Obsolete("use RemoveItems instead of RemoveItem for better performance")]
-        public void RemoveItem(IRenderable item)
-        {
-            if (item is not IMeshRenderable mesh) return;
-            UnloadMesh(mesh);
-            if ((mesh as ComponentBase)?.Owner is { } owner)
-                UnloadMaterial(owner.Id);
-        }
-
-        public void RemoveItems(RenderPacket packet)
-        {
-            if (packet == null) return;
-            foreach (var draw in packet.Meshes)
+            // Target views render into their engine-owned surfaces first.
+            foreach (var view in views)
             {
-                if (draw.Mesh != null)
-                    UnloadMesh(draw.Mesh);
-                UnloadMaterial(draw.ElementId);
-            }
-        }
+                if (view.Target is not { } target)
+                    continue;
 
-        public void step()
-        {
-            int width = Raylib.GetScreenWidth();
-            int height = Raylib.GetScreenHeight();
-            if (width > 0 && height > 0 && (width != _width || height != _height))
-            {
-                _width = width;
-                _height = height;
-                R3D.SetResolution(width, height);
+                if (!_targets.TryGetValue(target.Value.Id, out var record) ||
+                    !Raylib.IsRenderTextureValid(record.Target))
+                    continue;
+
+                if (view.Id == RenderViewIds.ScreenUi)
+                    DrawUiToTarget(frame, view, record);
+                else
+                    DrawSceneViewToTarget(frame, view, record);
             }
 
-            if (Raylib.WindowShouldClose())
-                System.Environment.Exit(0);
-        }
+            bool hasScreenView = views.Any(v => v.Target is null && v.Id != RenderViewIds.ScreenUi);
+            bool hasScreenUi = views.Any(v => v.Target is null && v.Id == RenderViewIds.ScreenUi);
+            bool hasPresent = frame.PresentTarget is { } present && _targets.ContainsKey(present.Value.Id);
 
-        public void DrawFrame(PaperFrame? uiFrame = null, Action? overlay = null)
-        {
-            if (_disposed) return;
+            if (!hasScreenView && !hasScreenUi && !hasPresent)
+                return;
 
-            var camera = ResolveCamera();
-            var environment = _packet?.Environment ?? EnvironmentData.Default;
-            var viewportById = uiFrame?.Viewports
-                .GroupBy(v => v.Id)
-                .ToDictionary(g => g.Key, g => g.First())
-                ?? new Dictionary<long, PaperViewportInfo>();
-
-            var mainDraws = new List<MeshDraw>();
-
-            // Pass 1: render each UI viewport into its own render texture. The
-            // Paper UI pass later draws those textures inside the dock panel.
-            if (_packet != null)
-            {
-                foreach (var group in _packet.Meshes.Where(d => d.Active).GroupBy(d => d.ViewportId))
-                {
-                    if (group.Key == 0 ||
-                        !viewportById.TryGetValue(group.Key, out var viewport) ||
-                        viewport.Rect.Z <= 0f || viewport.Rect.W <= 0f)
-                    {
-                        mainDraws.AddRange(group);
-                        continue;
-                    }
-
-                    int width = Math.Max(1, (int)MathF.Round(viewport.Rect.Z));
-                    int height = Math.Max(1, (int)MathF.Round(viewport.Rect.W));
-                    var target = GetOrCreateViewportTarget(group.Key, width, height);
-                    viewport.Texture = target.Texture;
-
-                    // R3D's View descriptor is the render-to-texture path: it
-                    // binds the target and derives the camera aspect from the
-                    // viewport rect. Raylib.BeginTextureMode is not enough
-                    // because R3D renders through its own framebuffer path.
-                    R3D.BeginPro(new R3D_cs.View
-                    {
-                        Camera = camera,
-                        Target = target,
-                        Viewport = new Rectangle(0, 0, width, height),
-                    });
-                    DrawPacketMeshes(group);
-                    R3D.End();
-                }
-            }
-
-            // Pass 2: main screen (ViewportId 0 plus any viewport that has no UI
-            // panel this frame), then the Paper/UI overlay.
-            R3D.SetResolution(Math.Max(1, _width), Math.Max(1, _height));
             Raylib.BeginDrawing();
-            Raylib.ClearBackground(ToRl(environment.SkyColor));
 
-            R3D.BeginEx(camera);
-            DrawPacketMeshes(mainDraws);
-            R3D.End();
+            bool cleared = false;
+            if (!hasScreenView && hasScreenUi)
+            {
+                Raylib.ClearBackground(ToRl(frame.Environment.Sky.Color, frame.Environment.Sky.Energy));
+                cleared = true;
+            }
 
-            overlay?.Invoke();
+            foreach (var view in views)
+            {
+                if (view.Target is not null)
+                    continue;
+
+                if (view.Id == RenderViewIds.ScreenUi)
+                {
+                    _uiRenderer.Draw(frame, view, this);
+                    continue;
+                }
+
+                if (!cleared)
+                {
+                    Raylib.ClearBackground(ClearColor(view.Clear, frame.Environment));
+                    cleared = true;
+                }
+
+                DrawSceneViewToScreen(frame, view);
+            }
+
+            if (frame.PresentTarget is { } presentTarget)
+                DrawPresentedTarget(presentTarget);
 
             Raylib.EndDrawing();
         }
 
-        private void DrawPacketMeshes(IEnumerable<MeshDraw> draws)
+        private void DrawSceneViewToScreen(in RenderFrame frame, in RenderView view)
         {
-            foreach (var draw in draws)
+            R3D.SetResolution(Math.Max(1, Raylib.GetScreenWidth()), Math.Max(1, Raylib.GetScreenHeight()));
+            var camera = BuildCamera(view);
+            R3D.BeginEx(camera);
+            DrawItems(frame, view);
+            R3D.End();
+        }
+
+        private void DrawSceneViewToTarget(in RenderFrame frame, in RenderView view, RenderTargetRecord record)
+        {
+            var camera = BuildCamera(view);
+            int width = Math.Max(1, record.Target.Texture.Width);
+            int height = Math.Max(1, record.Target.Texture.Height);
+
+            R3D.BeginPro(new R3D_cs.View
             {
-                if (!draw.Active) continue;
+                Camera = camera,
+                Target = record.Target,
+                Viewport = new Rectangle(0, 0, width, height),
+            });
+            DrawItems(frame, view);
+            R3D.End();
+        }
 
-                var mesh = GetOrBuildMesh(draw);
-                if (mesh == null) continue;
+        private void DrawUiToTarget(in RenderFrame frame, in RenderView view, RenderTargetRecord record)
+        {
+            Raylib.BeginTextureMode(record.Target);
+            Raylib.ClearBackground(new RlColor(0, 0, 0, 0));
+            _uiRenderer.Draw(frame, view, this);
+            Raylib.EndTextureMode();
+        }
 
-                var drawMesh = mesh.Value;
-                drawMesh.ShadowCastMode = draw.CastShadows
-                    ? R3D_cs.ShadowCastMode.OnAuto
-                    : R3D_cs.ShadowCastMode.Disabled;
+        private void DrawPresentedTarget(RenderTargetHandle target)
+        {
+            if (!_targets.TryGetValue(target.Value.Id, out var record))
+                return;
 
-                var material = GetOrBuildMaterial(draw);
-                R3D.DrawMeshPro(drawMesh, material, Matrix4x4.Transpose(draw.World));
+            var texture = record.Target.Texture;
+            if (texture.Id == 0)
+                return;
+
+            float width = Math.Max(1, Raylib.GetScreenWidth());
+            float height = Math.Max(1, Raylib.GetScreenHeight());
+
+            // Raylib render textures are stored bottom-up.
+            Raylib.DrawTexturePro(
+                texture,
+                new Rectangle(0f, 0f, texture.Width, -texture.Height),
+                new Rectangle(0f, 0f, width, height),
+                Vector2.Zero,
+                0f,
+                RlColor.White);
+        }
+
+        private void DrawItems(in RenderFrame frame, in RenderView view)
+        {
+            var draws = new List<(DrawItem Item, int Order)>();
+            int order = 0;
+            foreach (var item in frame.Items.Span)
+            {
+                if (!IsVisible(item, view))
+                    continue;
+
+                draws.Add((item, order++));
+            }
+
+            if (draws.Count == 0)
+                return;
+
+            draws.Sort((a, b) =>
+            {
+                int byKey = a.Item.SortKey.CompareTo(b.Item.SortKey);
+                return byKey != 0 ? byKey : a.Order.CompareTo(b.Order);
+            });
+
+            foreach (var (item, _) in draws)
+            {
+                if (!_meshes.TryGetValue(item.Mesh.Value.Id, out var mesh) ||
+                    !R3D.IsMeshValid(mesh.Mesh))
+                    continue;
+
+                if (!_materials.TryGetValue(item.Material.Value.Id, out var material))
+                    continue;
+
+                var drawMaterial = BuildMaterial(material);
+                ApplyOverrides(ref drawMaterial, frame, item.OverridesIndex);
+
+                var drawMesh = mesh.Mesh;
+                drawMesh.ShadowCastMode = material.Desc.CastShadows
+                    ? ShadowCastMode.OnAuto
+                    : ShadowCastMode.Disabled;
+
+                R3D.DrawMeshPro(drawMesh, drawMaterial, Matrix4x4.Transpose(item.World));
             }
         }
 
-        private RenderTexture2D GetOrCreateViewportTarget(long id, int width, int height)
+        private static bool IsVisible(in DrawItem item, in RenderView view)
         {
-            if (_viewportTargets.TryGetValue(id, out var existing) &&
-                existing.Texture.Width == width && existing.Texture.Height == height)
-                return existing;
+            if (!item.Active)
+                return false;
 
-            if (existing.Texture.Id != 0)
-                Raylib.UnloadRenderTexture(existing);
+            if (view.Id == RenderViewIds.ScreenUi)
+                return item.ViewId == view.Id;
 
-            var target = Raylib.LoadRenderTexture(width, height);
-            _viewportTargets[id] = target;
-            return target;
+            if (item.ViewId != 0 && item.ViewId != view.Id)
+                return false;
+
+            if (item.WorldId != view.WorldId)
+                return false;
+
+            return (item.LayerMask & view.LayerMask) != 0;
+        }
+
+        // ── Resource lookup for the UI item path ────────────────────────────────
+
+        internal bool TryGetGeometry(MeshHandle handle, out MeshGeometry geometry)
+        {
+            lock (_lock)
+            {
+                if (_meshes.TryGetValue(handle.Value.Id, out var record))
+                {
+                    geometry = record.Geometry;
+                    return true;
+                }
+            }
+
+            geometry = new MeshGeometry();
+            return false;
+        }
+
+        internal bool TryGetMaterialDesc(MaterialHandle handle, out MaterialDesc desc)
+        {
+            lock (_lock)
+            {
+                if (_materials.TryGetValue(handle.Value.Id, out var record))
+                {
+                    desc = record.Desc;
+                    return true;
+                }
+            }
+
+            desc = default;
+            return false;
+        }
+
+        internal RlTexture? GetTextureForMaterial(in MaterialDesc desc, int slot)
+        {
+            lock (_lock)
+            {
+                foreach (var binding in desc.Textures.Span)
+                {
+                    if (binding.Slot != slot)
+                        continue;
+
+                    if (_textures.TryGetValue(binding.Texture.Value.Id, out var record))
+                        return record.Texture;
+                }
+            }
+
+            return null;
+        }
+
+        // ── Meshes ──────────────────────────────────────────────────────────────
+
+        public MeshHandle CreateMesh(in V12MeshData data)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                var handle = NewHandleLocked();
+                var geometry = MeshDataReader.Read(data);
+                _meshes[handle.Id] = new MeshRecord
+                {
+                    Handle = handle,
+                    Geometry = geometry,
+                    Mesh = BuildR3DMesh(geometry),
+                };
+                return new MeshHandle(handle);
+            }
+        }
+
+        public void UpdateMesh(MeshHandle mesh, in V12MeshData data)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(mesh.Value, ResourceKind.Mesh);
+
+                var record = _meshes[mesh.Value.Id];
+                if (R3D.IsMeshValid(record.Mesh))
+                    R3D.UnloadMesh(record.Mesh);
+
+                record.Geometry = MeshDataReader.Read(data);
+                record.Mesh = BuildR3DMesh(record.Geometry);
+            }
+        }
+
+        public void DestroyMesh(MeshHandle mesh)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(mesh.Value, ResourceKind.Mesh);
+
+                if (_meshes.TryGetValue(mesh.Value.Id, out var record) &&
+                    R3D.IsMeshValid(record.Mesh))
+                {
+                    R3D.UnloadMesh(record.Mesh);
+                }
+
+                _meshes.Remove(mesh.Value.Id);
+            }
+        }
+
+        private static R3DMesh BuildR3DMesh(in MeshGeometry geometry)
+        {
+            if (!geometry.IsDrawable)
+                return default;
+
+            try
+            {
+                var data = R3D.CreateMeshData(geometry.VertexCount, geometry.Indices.Length);
+                var vertices = data.Vertices;
+                var indices = data.Indices;
+
+                for (int i = 0; i < geometry.VertexCount; i++)
+                {
+                    vertices[i] = R3D.MakeVertex(
+                        geometry.Positions[i],
+                        i < geometry.Uvs.Length ? geometry.Uvs[i] : Vector2.Zero,
+                        geometry.Normals[i],
+                        i < geometry.Tangents.Length ? geometry.Tangents[i] : new Vector4(1f, 0f, 0f, 1f),
+                        ToRl(i < geometry.Colors.Length ? geometry.Colors[i] : Vector4.One));
+                }
+
+                for (int i = 0; i < geometry.Indices.Length; i++)
+                    indices[i] = geometry.Indices[i];
+
+                var mesh = R3D.LoadMesh(PrimitiveType.Triangles, data);
+                R3D.UnloadMeshData(data);
+                return mesh;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Rockstar] Mesh upload failed: {ex.Message}");
+                return default;
+            }
+        }
+
+        // ── Textures ────────────────────────────────────────────────────────────
+
+        public TextureHandle CreateTexture(in TextureData data)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                var handle = NewHandleLocked();
+                _textures[handle.Id] = new TextureRecord
+                {
+                    Handle = handle,
+                    Texture = BuildTextureLocked(data),
+                };
+                return new TextureHandle(handle);
+            }
+        }
+
+        public void UpdateTexture(TextureHandle texture, in TextureData data)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(texture.Value, ResourceKind.Texture);
+
+                var record = _textures[texture.Value.Id];
+                if (record.Owner is not null)
+                    RejectLocked($"Texture {texture.Value} is owned by a render target; resize the target instead.");
+
+                if (Raylib.IsTextureValid(record.Texture))
+                    Raylib.UnloadTexture(record.Texture);
+
+                record.Texture = BuildTextureLocked(data);
+            }
+        }
+
+        public void UpdateTextureRegion(TextureHandle texture, in TextureData data, int x, int y)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(texture.Value, ResourceKind.Texture);
+
+                var record = _textures[texture.Value.Id];
+                if (!Raylib.IsTextureValid(record.Texture))
+                    return;
+
+                var pixels = RaylibTextureLoader.PackRgba8(data);
+                if (pixels.Length == data.Width * data.Height * 4)
+                {
+                    Raylib.UpdateTextureRec(
+                        record.Texture,
+                        new Rectangle(x, y, data.Width, data.Height),
+                        pixels);
+                }
+            }
+        }
+
+        public void DestroyTexture(TextureHandle texture)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(texture.Value, ResourceKind.Texture);
+
+                var record = _textures[texture.Value.Id];
+                if (record.Owner is not null)
+                    RejectLocked($"Texture {texture.Value} is owned by render target {record.Owner.Value.Value}; destroy the target instead.");
+
+                if (IsTextureReferencedLocked(texture.Value.Id))
+                    RejectLocked($"Texture {texture.Value} is still referenced by a material.");
+
+                if (Raylib.IsTextureValid(record.Texture))
+                    Raylib.UnloadTexture(record.Texture);
+
+                _textures.Remove(texture.Value.Id);
+            }
+        }
+
+        private static RlTexture BuildTextureLocked(in TextureData data)
+        {
+            if (data.Dimension != TextureDimension.Texture2D || data.Width <= 0 || data.Height <= 0)
+                return default;
+
+            var pixels = RaylibTextureLoader.PackRgba8(data);
+            var image = Raylib.GenImageColor(data.Width, data.Height, RlColor.White);
+            var texture = Raylib.LoadTextureFromImage(image);
+            Raylib.UnloadImage(image);
+
+            if (!Raylib.IsTextureValid(texture))
+                return default;
+
+            if (pixels.Length == data.Width * data.Height * 4)
+            {
+                Raylib.UpdateTextureRec(
+                    texture,
+                    new Rectangle(0, 0, data.Width, data.Height),
+                    pixels);
+            }
+
+            Raylib.SetTextureFilter(texture, TextureFilter.Bilinear);
+            Raylib.SetTextureWrap(texture, TextureWrap.Repeat);
+            return texture;
+        }
+
+        // ── Shaders and materials ───────────────────────────────────────────────
+
+        public ShaderHandle CreateShader(in ShaderProgram program)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                var handle = NewHandleLocked();
+                var record = new ShaderRecord { Handle = handle, Program = program };
+
+                if (program.BuiltIn == BuiltInShader.None &&
+                    program.SourceLanguage == ShaderSourceLanguage.Glsl &&
+                    !string.IsNullOrWhiteSpace(program.Source))
+                {
+                    try
+                    {
+                        record.Custom = R3D.LoadSurfaceShaderFromMemory(program.Source);
+                        record.HasCustom = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        WarnOnceLocked(
+                            "shader:" + (program.AssetUri ?? "custom"),
+                            $"[Rockstar] Custom shader '{program.AssetUri ?? "<inline>"}' could not be loaded: {ex.Message}");
+                    }
+                }
+
+                _shaders[handle.Id] = record;
+                return new ShaderHandle(handle);
+            }
+        }
+
+        public void DestroyShader(ShaderHandle shader)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(shader.Value, ResourceKind.Shader);
+
+                foreach (var material in _materials.Values)
+                {
+                    if (material.Shader.Value.Id == shader.Value.Id)
+                        RejectLocked($"Shader {shader.Value} is still referenced by material {material.Handle}.");
+                }
+
+                if (_shaders.TryGetValue(shader.Value.Id, out var record) && record.HasCustom)
+                    R3D.UnloadSurfaceShader(record.Custom);
+
+                _shaders.Remove(shader.Value.Id);
+            }
+        }
+
+        public MaterialHandle CreateMaterial(ShaderHandle shader, in MaterialDesc desc)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(shader.Value, ResourceKind.Shader);
+
+                var parameters = desc.Parameters.ToArray();
+                var textures = desc.Textures.ToArray();
+                ValidateMaterialBindingsLocked(parameters, textures);
+
+                var handle = NewHandleLocked();
+                _materials[handle.Id] = new MaterialRecord
+                {
+                    Handle = handle,
+                    Shader = shader,
+                    Desc = desc with { Parameters = parameters, Textures = textures },
+                    Parameters = parameters,
+                    Textures = textures,
+                };
+                return new MaterialHandle(handle);
+            }
+        }
+
+        public void UpdateMaterial(MaterialHandle material, in MaterialDesc desc)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(material.Value, ResourceKind.Material);
+
+                var parameters = desc.Parameters.ToArray();
+                var textures = desc.Textures.ToArray();
+                ValidateMaterialBindingsLocked(parameters, textures);
+
+                var record = _materials[material.Value.Id];
+                record.Desc = desc with { Parameters = parameters, Textures = textures };
+                record.Parameters = parameters;
+                record.Textures = textures;
+            }
+        }
+
+        public void DestroyMaterial(MaterialHandle material)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(material.Value, ResourceKind.Material);
+                _materials.Remove(material.Value.Id);
+            }
+        }
+
+        private R3DMaterial BuildMaterial(MaterialRecord record)
+        {
+            var material = R3D.GetDefaultMaterial();
+            var parameters = record.Parameters;
+
+            material.Albedo.Color = GetColor(parameters, BuiltInMaterialParameters.Albedo, RlColor.White);
+            material.Orm.Metalness = GetFloat(parameters, BuiltInMaterialParameters.Metallic, material.Orm.Metalness);
+            material.Orm.Roughness = GetFloat(parameters, BuiltInMaterialParameters.Roughness, material.Orm.Roughness);
+            material.Orm.Occlusion = GetFloat(parameters, BuiltInMaterialParameters.AmbientOcclusion, material.Orm.Occlusion);
+            material.Orm.Specular = GetFloat(parameters, BuiltInMaterialParameters.Specular, material.Orm.Specular);
+            material.Normal.Scale = GetFloat(parameters, BuiltInMaterialParameters.NormalScale, material.Normal.Scale);
+            material.AlphaCutoff = GetFloat(parameters, BuiltInMaterialParameters.AlphaCutoff, material.AlphaCutoff);
+            material.UvOffset = GetVector2(parameters, BuiltInMaterialParameters.UvOffset, material.UvOffset);
+            material.UvScale = GetVector2(parameters, BuiltInMaterialParameters.UvScale, material.UvScale);
+            if (material.UvScale.X == 0f && material.UvScale.Y == 0f)
+                material.UvScale = Vector2.One;
+
+            material.Emission.Color = GetColor(parameters, BuiltInMaterialParameters.Emissive, material.Emission.Color);
+            material.Emission.Energy = GetFloat(parameters, BuiltInMaterialParameters.EmissiveEnergy, material.Emission.Energy);
+
+            if (record.Textures.Length > 0)
+                BindMaterialTextures(ref material, record.Textures);
+
+            var desc = record.Desc;
+            material.BlendMode = desc.Blend switch
+            {
+                V12.Rendering.BlendMode.Additive => R3D_cs.BlendMode.Additive,
+                V12.Rendering.BlendMode.Multiply => R3D_cs.BlendMode.Multiply,
+                _ => R3D_cs.BlendMode.Mix,
+            };
+            material.TransparencyMode = desc.Blend == V12.Rendering.BlendMode.Opaque
+                ? R3D_cs.TransparencyMode.Disabled
+                : R3D_cs.TransparencyMode.Alpha;
+            material.CullMode = desc.Cull switch
+            {
+                V12.Rendering.CullMode.None => R3D_cs.CullMode.None,
+                V12.Rendering.CullMode.Front => R3D_cs.CullMode.Front,
+                _ => R3D_cs.CullMode.Back,
+            };
+            material.Depth.Mode = desc.DepthTest ? CompareMode.Lequal : CompareMode.Always;
+            material.Unlit = !desc.Lit;
+            material.BillboardMode = desc.Billboard switch
+            {
+                V12.Rendering.BillboardMode.Enabled => R3D_cs.BillboardMode.Front,
+                V12.Rendering.BillboardMode.YAxis => R3D_cs.BillboardMode.YAxis,
+                _ => R3D_cs.BillboardMode.Disabled,
+            };
+
+            if (record.Shader.Value.Id != 0 &&
+                _shaders.TryGetValue(record.Shader.Value.Id, out var shader) &&
+                shader.HasCustom)
+            {
+                material.Shader = shader.Custom;
+            }
+
+            return material;
+        }
+
+        private void BindMaterialTextures(ref R3DMaterial material, MaterialTextureBinding[] bindings)
+        {
+            RlTexture? albedo = null;
+            RlTexture? normal = null;
+            RlTexture? orm = null;
+            RlTexture? emission = null;
+
+            foreach (var binding in bindings)
+            {
+                if (!_textures.TryGetValue(binding.Texture.Value.Id, out var record))
+                    continue;
+
+                switch (binding.Slot)
+                {
+                    case BuiltInTextureSlots.Albedo:
+                        albedo = record.Texture;
+                        break;
+                    case BuiltInTextureSlots.Normal:
+                        normal = record.Texture;
+                        break;
+                    case BuiltInTextureSlots.Metallic:
+                    case BuiltInTextureSlots.Roughness:
+                    case BuiltInTextureSlots.Occlusion:
+                        orm ??= record.Texture;
+                        break;
+                    case BuiltInTextureSlots.Emission:
+                        emission = record.Texture;
+                        break;
+                }
+            }
+
+            if (albedo is { } albedoTexture)
+                material.Albedo = new AlbedoMap { Texture = albedoTexture, Color = material.Albedo.Color };
+            if (normal is { } normalTexture)
+                material.Normal = new NormalMap { Texture = normalTexture, Scale = material.Normal.Scale };
+            if (orm is { } ormTexture)
+            {
+                material.Orm = new OrmMap
+                {
+                    Texture = ormTexture,
+                    Occlusion = material.Orm.Occlusion,
+                    Roughness = material.Orm.Roughness,
+                    Metalness = material.Orm.Metalness,
+                    Specular = material.Orm.Specular,
+                };
+            }
+            if (emission is { } emissionTexture)
+            {
+                material.Emission = new EmissionMap
+                {
+                    Texture = emissionTexture,
+                    Color = material.Emission.Color,
+                    Energy = material.Emission.Energy,
+                };
+            }
+        }
+
+        private static void ApplyOverrides(ref R3DMaterial material, in RenderFrame frame, int index)
+        {
+            if (index < 0 || index >= frame.DrawOverrides.Length)
+                return;
+
+            foreach (var over in frame.DrawOverrides.Span[index].Values.Span)
+                ApplyParameter(ref material, over.ParameterIndex, over.Value);
+        }
+
+        private static void ApplyParameter(ref R3DMaterial material, int index, in MaterialValue value)
+        {
+            switch (index)
+            {
+                case BuiltInMaterialParameters.Albedo when value.Kind == MaterialValueKind.Vector4:
+                    material.Albedo.Color = ToRl(value.Vector4Value);
+                    break;
+                case BuiltInMaterialParameters.Metallic when value.Kind == MaterialValueKind.Float:
+                    material.Orm.Metalness = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.Roughness when value.Kind == MaterialValueKind.Float:
+                    material.Orm.Roughness = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.Emissive when value.Kind == MaterialValueKind.Vector3:
+                    material.Emission.Color = ToRl(value.Vector3Value);
+                    break;
+                case BuiltInMaterialParameters.EmissiveEnergy when value.Kind == MaterialValueKind.Float:
+                    material.Emission.Energy = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.AmbientOcclusion when value.Kind == MaterialValueKind.Float:
+                    material.Orm.Occlusion = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.Specular when value.Kind == MaterialValueKind.Float:
+                    material.Orm.Specular = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.NormalScale when value.Kind == MaterialValueKind.Float:
+                    material.Normal.Scale = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.AlphaCutoff when value.Kind == MaterialValueKind.Float:
+                    material.AlphaCutoff = value.FloatValue;
+                    break;
+                case BuiltInMaterialParameters.UvOffset when value.Kind == MaterialValueKind.Vector2:
+                    material.UvOffset = value.Vector2Value;
+                    break;
+                case BuiltInMaterialParameters.UvScale when value.Kind == MaterialValueKind.Vector2:
+                    material.UvScale = value.Vector2Value;
+                    break;
+            }
+        }
+
+        private static float GetFloat(MaterialValue[] parameters, int index, float fallback)
+        {
+            if (index < 0 || index >= parameters.Length)
+                return fallback;
+            return parameters[index].Kind == MaterialValueKind.Float
+                ? parameters[index].FloatValue
+                : fallback;
+        }
+
+        private static Vector2 GetVector2(MaterialValue[] parameters, int index, Vector2 fallback)
+        {
+            if (index < 0 || index >= parameters.Length)
+                return fallback;
+            return parameters[index].Kind == MaterialValueKind.Vector2
+                ? parameters[index].Vector2Value
+                : fallback;
+        }
+
+        private static RlColor GetColor(MaterialValue[] parameters, int index, RlColor fallback)
+        {
+            if (index < 0 || index >= parameters.Length)
+                return fallback;
+
+            return parameters[index].Kind switch
+            {
+                MaterialValueKind.Vector4 => ToRl(parameters[index].Vector4Value),
+                MaterialValueKind.Vector3 => ToRl(parameters[index].Vector3Value),
+                _ => fallback,
+            };
+        }
+
+        // ── Render targets ──────────────────────────────────────────────────────
+
+        public RenderTargetHandle CreateRenderTarget(in RenderTargetDesc desc)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+
+                int width = Math.Max(1, desc.Width);
+                int height = Math.Max(1, desc.Height);
+
+                var targetHandle = NewHandleLocked();
+                var textureHandle = NewHandleLocked();
+                var target = new RenderTargetHandle(targetHandle);
+                var renderTexture = Raylib.LoadRenderTexture(width, height);
+
+                _textures[textureHandle.Id] = new TextureRecord
+                {
+                    Handle = textureHandle,
+                    Texture = renderTexture.Texture,
+                    Owner = target,
+                };
+
+                _targets[targetHandle.Id] = new RenderTargetRecord
+                {
+                    Handle = targetHandle,
+                    Desc = desc with { Width = width, Height = height },
+                    Target = renderTexture,
+                    Texture = new TextureHandle(textureHandle),
+                };
+
+                return target;
+            }
+        }
+
+        public void ResizeRenderTarget(RenderTargetHandle target, int width, int height)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(target.Value, ResourceKind.RenderTarget);
+
+                var record = _targets[target.Value.Id];
+                int w = Math.Max(1, width);
+                int h = Math.Max(1, height);
+                if (record.Target.Texture.Width == w && record.Target.Texture.Height == h)
+                    return;
+
+                if (Raylib.IsRenderTextureValid(record.Target))
+                    Raylib.UnloadRenderTexture(record.Target);
+
+                record.Target = Raylib.LoadRenderTexture(w, h);
+                record.Desc = record.Desc with { Width = w, Height = h };
+
+                if (_textures.TryGetValue(record.Texture.Value.Id, out var textureRecord))
+                    textureRecord.Texture = record.Target.Texture;
+            }
+        }
+
+        public void DestroyRenderTarget(RenderTargetHandle target)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(target.Value, ResourceKind.RenderTarget);
+
+                var record = _targets[target.Value.Id];
+                if (IsTextureReferencedLocked(record.Texture.Value.Id))
+                    RejectLocked($"Render target {target.Value} texture is still referenced by a material.");
+
+                if (Raylib.IsRenderTextureValid(record.Target))
+                    Raylib.UnloadRenderTexture(record.Target);
+
+                _targets.Remove(target.Value.Id);
+                _textures.Remove(record.Texture.Value.Id);
+            }
+        }
+
+        public TextureHandle GetRenderTargetTexture(RenderTargetHandle target)
+        {
+            lock (_lock)
+            {
+                RequireAvailableLocked();
+                RequireLocked(target.Value, ResourceKind.RenderTarget);
+                return _targets[target.Value.Id].Texture;
+            }
+        }
+
+        public ValueTask<ReadbackResult> RequestReadbackAsync(
+            RenderTargetHandle? target,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ValueTask<ReadbackResult>(
+                new ReadbackResult(
+                    false,
+                    0,
+                    0,
+                    TextureFormat.Rgba8Unorm,
+                    ReadOnlyMemory<byte>.Empty,
+                    "Rockstar does not implement GPU readback."));
+        }
+
+        // ── Device lifecycle ────────────────────────────────────────────────────
+
+        public void LoseDevice()
+        {
+            DeviceEpoch epoch;
+            lock (_lock)
+            {
+                _lost = true;
+                epoch = _epoch;
+            }
+
+            DeviceEvent?.Invoke(new RendererDeviceEvent(RendererDeviceEventKind.Lost, epoch));
+        }
+
+        public void RecoverDevice()
+        {
+            DeviceEpoch epoch;
+            RenderFrameLease? last;
+            lock (_lock)
+            {
+                _epoch = new DeviceEpoch(_epoch.Value + 1);
+                _lost = false;
+                last = _frame;
+                _frame = null;
+                ClearResourcesLocked();
+                epoch = _epoch;
+            }
+
+            last?.Release();
+            DeviceEvent?.Invoke(new RendererDeviceEvent(RendererDeviceEventKind.Recovering, epoch));
+            DeviceEvent?.Invoke(new RendererDeviceEvent(RendererDeviceEventKind.Ready, epoch));
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-
-            foreach (var target in _viewportTargets.Values)
-                if (target.Texture.Id != 0) Raylib.UnloadRenderTexture(target);
-            _viewportTargets.Clear();
-
-            foreach (var entry in _meshes.Values)
-                R3D.UnloadMesh(entry.Mesh);
-            _meshes.Clear();
-
-            foreach (var entry in _materials.Values)
-                R3D.UnloadMaterial(entry.Material);
-            _materials.Clear();
-
-            foreach (var entry in _lights.Values)
+            RenderFrameLease? last;
+            lock (_lock)
             {
-                R3D.DisableLight(entry.Handle);
-                R3D.DestroyLight(entry.Handle);
-            }
-            _lights.Clear();
-
-            if (_defaultLight is { } fallback)
-            {
-                R3D.DisableLight(fallback);
-                R3D.DestroyLight(fallback);
-                _defaultLight = null;
+                if (_disposed) return;
+                _disposed = true;
+                last = _frame;
+                _frame = null;
+                ClearResourcesLocked();
+                DestroyLightsLocked();
+                _uiRenderer.Dispose();
             }
 
-            if (_hasAmbientMap)
-            {
-                R3D.UnloadAmbientMap(_ambientMap);
-                _hasAmbientMap = false;
-            }
-
-            if (_skybox.Texture != 0)
-            {
-                R3D.UnloadCubemap(_skybox);
-                _skybox = default;
-            }
+            last?.Release();
         }
 
-        private void ReconcileMeshes(RenderPacket packet)
+        // ── Scene state ─────────────────────────────────────────────────────────
+
+        private void ApplySceneStateLocked(in RenderFrame frame)
         {
-            var alive = new HashSet<IMeshRenderable>();
-            foreach (var draw in packet.Meshes)
-                if (draw.Mesh != null)
-                    alive.Add(draw.Mesh);
-
-            RemoveInactive(_meshes, alive, UnloadMesh);
+            ApplyEnvironmentLocked(frame.Environment);
+            SyncLightsLocked(frame);
         }
 
-        private void ReconcileMaterials(RenderPacket packet)
-        {
-            var alive = new HashSet<long>();
-            foreach (var draw in packet.Meshes)
-                if (draw.Mesh != null)
-                    alive.Add(draw.ElementId);
-
-            RemoveInactive(_materials, alive, UnloadMaterial);
-        }
-
-        private void RemoveInactive<TKey, TValue>(
-            Dictionary<TKey, TValue> cache,
-            HashSet<TKey> alive,
-            Action<TKey> unload) where TKey : notnull
-        {
-            if (cache.Count == 0) return;
-
-            List<TKey>? dead = null;
-            foreach (var key in cache.Keys)
-            {
-                if (!alive.Contains(key))
-                    (dead ??= new List<TKey>()).Add(key);
-            }
-            if (dead == null) return;
-
-            foreach (var key in dead)
-            {
-                unload(key);
-                cache.Remove(key);
-            }
-        }
-
-        private void SyncLights(RenderPacket packet)
+        private void SyncLightsLocked(in RenderFrame frame)
         {
             var alive = new HashSet<long>();
 
-            foreach (var data in packet.Lights)
+            foreach (var data in frame.Lights.Span)
             {
-                if (!data.Active) continue;
+                if (!data.Active)
+                    continue;
 
-                var type = ToR3DType(data.Type);
-                if (type == null) continue;
+                var type = ToR3DType(data.Kind);
+                if (type is null)
+                    continue;
 
                 alive.Add(data.ElementId);
 
-                if (!_lights.TryGetValue(data.ElementId, out var entry) || entry.Type != type.Value)
+                if (!_lights.TryGetValue(data.ElementId, out var record) || record.Type != type.Value)
                 {
-                    if (entry != null)
+                    if (record is not null)
                     {
-                        R3D.DisableLight(entry.Handle);
-                        R3D.DestroyLight(entry.Handle);
+                        R3D.DisableLight(record.Handle);
+                        R3D.DestroyLight(record.Handle);
                     }
-                    entry = new LightEntry
+
+                    record = new LightRecord
                     {
                         Handle = R3D.CreateLight(type.Value),
                         Type = type.Value,
                     };
-                    _lights[data.ElementId] = entry;
+                    _lights[data.ElementId] = record;
                 }
 
-                var light = entry.Handle;
+                var light = record.Handle;
+                var position = new Vector3(data.World.M41, data.World.M42, data.World.M43);
+                var direction = new Vector3(-data.World.M31, -data.World.M32, -data.World.M33);
+                if (direction.LengthSquared() < 1e-8f)
+                    direction = -Vector3.UnitZ;
+                direction = Vector3.Normalize(direction);
+
                 if (type.Value == R3DLightType.Dir)
                 {
-                    R3D.SetLightDirection(light, data.Direction);
+                    R3D.SetLightDirection(light, direction);
                 }
                 else
                 {
-                    R3D.SetLightPosition(light, data.Position);
+                    R3D.SetLightPosition(light, position);
                     if (type.Value == R3DLightType.Spot)
-                        R3D.SetLightDirection(light, data.Direction);
+                        R3D.SetLightDirection(light, direction);
                 }
+
                 R3D.SetLightColor(light, ToRl(data.Color));
                 R3D.SetLightEnergy(light, MathF.Max(0f, data.Intensity));
                 R3D.SetLightRange(light, MathF.Max(0.01f, data.Range));
 
                 if (type.Value == R3DLightType.Spot)
                 {
-                    float outer = MathF.Max(0.01f, data.Angle <= 0f ? 45f : data.Angle);
-                    float inner = outer * Math.Clamp(1f - data.SpotSoftness, 0f, 0.99f);
+                    float outer = MathF.Max(0.01f, data.OuterCone <= 0f ? 45f : data.OuterCone);
+                    float inner = Math.Clamp(data.InnerCone, 0f, outer - 0.01f);
                     R3D.SetLightAngle(light, inner, outer);
                 }
 
                 R3D.EnableLight(light);
             }
 
-            List<long>? dead = null;
-            foreach (var id in _lights.Keys)
-                if (!alive.Contains(id))
-                    (dead ??= new List<long>()).Add(id);
-
-            if (dead != null)
+            foreach (var id in _lights.Keys.ToArray())
             {
-                foreach (var id in dead)
-                {
-                    var entry = _lights[id];
-                    R3D.DisableLight(entry.Handle);
-                    R3D.DestroyLight(entry.Handle);
-                    _lights.Remove(id);
-                }
+                if (alive.Contains(id))
+                    continue;
+
+                var record = _lights[id];
+                R3D.DisableLight(record.Handle);
+                R3D.DestroyLight(record.Handle);
+                _lights.Remove(id);
             }
 
-            if (alive.Count == 0)
+            if (alive.Count == 0 && _defaultLight is null)
             {
-                if (_defaultLight == null)
-                {
-                    var sun = R3D.CreateLight(R3DLightType.Dir);
-                    R3D.SetLightDirection(sun, Vector3.Normalize(new Vector3(0.45f, -1f, 0.35f)));
-                    R3D.SetLightColor(sun, new RlColor(255, 242, 217, 255));
-                    R3D.SetLightEnergy(sun, 1f);
-                    R3D.SetLightRange(sun, 100f);
-                    R3D.EnableLight(sun);
-                    _defaultLight = sun;
-                    _defaultLightEnabled = true;
-                }
+                var sun = R3D.CreateLight(R3DLightType.Dir);
+                R3D.SetLightDirection(sun, Vector3.Normalize(new Vector3(0.45f, -1f, 0.35f)));
+                R3D.SetLightColor(sun, new RlColor(255, 242, 217, 255));
+                R3D.SetLightEnergy(sun, 1f);
+                R3D.SetLightRange(sun, 100f);
+                R3D.EnableLight(sun);
+                _defaultLight = sun;
             }
-            else if (_defaultLight is { } fallback && _defaultLightEnabled)
+            else if (alive.Count > 0 && _defaultLight is { } fallback)
             {
                 R3D.DisableLight(fallback);
                 R3D.DestroyLight(fallback);
                 _defaultLight = null;
-                _defaultLightEnabled = false;
             }
         }
 
-        private static R3DLightType? ToR3DType(V12LightType type) => type switch
+        private static R3DLightType? ToR3DType(LightKind kind) => kind switch
         {
-            V12LightType.Point => R3DLightType.Omni,
-            V12LightType.Directional => R3DLightType.Dir,
-            V12LightType.Spot => R3DLightType.Spot,
-            V12LightType.AreaLight => R3DLightType.Omni,
+            LightKind.Point => R3DLightType.Omni,
+            LightKind.Directional => R3DLightType.Dir,
+            LightKind.Spot => R3DLightType.Spot,
             _ => null,
         };
 
-        private void ApplyEnvironment(EnvironmentData data)
+        private static void ApplyEnvironmentLocked(EnvironmentData data)
         {
             var env = R3D.GetEnvironmentEx();
 
-            env.Background.Color = ToRl(data.SkyColor);
-            env.Background.Energy = data.HasValue ? MathF.Max(0f, data.BackgroundEnergy) : 1f;
-            env.Ambient.Color = ToRl(data.AmbientColor);
-            env.Ambient.Energy = MathF.Max(0f, data.AmbientIntensity);
+            env.Background.Color = ToRl(data.Sky.Color, data.Sky.Energy);
+            env.Background.Energy = MathF.Max(0f, data.Sky.Energy);
+            env.Ambient.Color = ToRl(data.Ambient.Color);
+            env.Ambient.Energy = MathF.Max(0f, data.Ambient.Intensity);
+            env.Background.Sky = default;
+            env.Ambient.Map = default;
 
-            UpdateSkybox(data);
-            env.Background.Sky = _skybox.Texture != 0 ? _skybox : default;
-            env.Ambient.Map = _hasAmbientMap ? _ambientMap : default;
+            env.Fog.Mode = MapFog(data.Fog.Mode);
+            env.Fog.Color = ToRl(data.Fog.Color);
+            env.Fog.Start = MathF.Max(0f, data.Fog.Start);
+            env.Fog.End = MathF.Max(env.Fog.Start, data.Fog.End);
+            env.Fog.Density = MathF.Max(0f, data.Fog.Density);
+            env.Fog.SkyAffect = Math.Clamp(data.Fog.SkyAffect, 0f, 1f);
 
-            if (data.HasValue)
-            {
-                env.Background.SkyBlur = Math.Clamp(data.SkyBlur, 0f, 1f);
-                env.Background.Rotation = data.SkyboxRotation;
+            env.VolumetricFog.Enabled = data.Fog.VolumetricEnabled;
+            env.VolumetricFog.ScatteringColor = ToRl(data.Fog.Color);
+            env.VolumetricFog.ScatteringDensity = MathF.Max(0f, data.Fog.VolumetricDensity);
+            // The contract carries one density; R3D splits it into scattering and
+            // absorption. A little absorption keeps dense fog from washing out.
+            env.VolumetricFog.AbsortionDensity = MathF.Max(0f, data.Fog.VolumetricDensity * 0.25f);
+            env.VolumetricFog.Anisotropy = Math.Clamp(data.Fog.VolumetricAnisotropy, -1f, 1f);
+            env.VolumetricFog.Length = MathF.Max(0f, data.Fog.VolumetricLength);
+            env.VolumetricFog.SkyAffect = Math.Clamp(data.Fog.VolumetricSkyAffect, 0f, 1f);
+            env.VolumetricFog.StepSize = 0.35f;
 
-                env.Fog.Mode = MapFog(data.FogMode);
-                env.Fog.Color = ToRl(data.FogColor);
-                env.Fog.Start = MathF.Max(0f, data.FogStart);
-                env.Fog.End = MathF.Max(env.Fog.Start, data.FogEnd);
-                env.Fog.Density = MathF.Max(0f, data.FogDensity);
-                env.Fog.SkyAffect = Math.Clamp(data.FogSkyAffect, 0f, 1f);
+            env.Tonemap.Mode = MapTonemap(data.Tonemap.Mode);
+            env.Tonemap.Exposure = MathF.Max(0f, data.Tonemap.Exposure);
+            env.Tonemap.White = MathF.Max(0.0001f, data.Tonemap.White);
 
-                env.VolumetricFog.Enabled = data.VolumetricFogEnabled;
-                env.VolumetricFog.ScatteringDensity = MathF.Max(0f, data.VolumetricFogDensity);
-                env.VolumetricFog.Anisotropy = Math.Clamp(data.VolumetricFogAnisotropy, -1f, 1f);
-                env.VolumetricFog.Length = MathF.Max(0f, data.VolumetricFogLength);
-                env.VolumetricFog.SkyAffect = Math.Clamp(data.VolumetricFogSkyAffect, 0f, 1f);
+            env.Color.Brightness = MathF.Max(0f, data.Tonemap.Brightness);
+            env.Color.Contrast = MathF.Max(0f, data.Tonemap.Contrast);
+            env.Color.Saturation = MathF.Max(0f, data.Tonemap.Saturation);
 
-                env.Tonemap.Mode = MapTonemap(data.TonemapMode);
-                env.Tonemap.Exposure = MathF.Max(0f, data.Exposure);
-                env.Tonemap.White = MathF.Max(0.0001f, data.TonemapWhite);
+            env.Bloom.Mode = MapBloom(data.Bloom.Mode);
+            env.Bloom.Intensity = MathF.Max(0f, data.Bloom.Intensity);
+            env.Bloom.Threshold = MathF.Max(0f, data.Bloom.Threshold);
+            env.Bloom.SoftThreshold = MathF.Max(0f, data.Bloom.SoftThreshold);
 
-                env.Color.Brightness = MathF.Max(0f, data.Brightness);
-                env.Color.Contrast = MathF.Max(0f, data.Contrast);
-                env.Color.Saturation = MathF.Max(0f, data.Saturation);
+            env.AutoExposure.Enabled = data.AutoExposure.Enabled;
+            env.AutoExposure.MinEV = data.AutoExposure.MinEV;
+            env.AutoExposure.MaxEV = data.AutoExposure.MaxEV;
+            env.AutoExposure.ExposureCompensation = data.AutoExposure.Compensation;
 
-                env.Bloom.Mode = MapBloom(data.BloomMode);
-                env.Bloom.Intensity = MathF.Max(0f, data.BloomIntensity);
-                env.Bloom.Threshold = MathF.Max(0f, data.BloomThreshold);
-                env.Bloom.SoftThreshold = MathF.Max(0f, data.BloomSoftThreshold);
+            env.Ssao.Enabled = data.Ssao.Enabled;
+            env.Ssao.Intensity = MathF.Max(0f, data.Ssao.Intensity);
+            env.Ssao.Radius = MathF.Max(0f, data.Ssao.Radius);
+            env.Ssao.Power = MathF.Max(0f, data.Ssao.Power);
 
-                env.AutoExposure.Enabled = data.AutoExposureEnabled;
-                env.AutoExposure.MinEV = data.AutoExposureMinEV;
-                env.AutoExposure.MaxEV = data.AutoExposureMaxEV;
-                env.AutoExposure.ExposureCompensation = data.AutoExposureCompensation;
+            env.Ssil.Enabled = data.Ssil.Enabled;
+            env.Ssil.GiIntensity = MathF.Max(0f, data.Ssil.GiIntensity);
+            env.Ssil.AoIntensity = MathF.Max(0f, data.Ssil.AoIntensity);
+            env.Ssil.Radius = MathF.Max(0f, data.Ssil.Radius);
 
-                env.Ssao.Enabled = data.SsaoEnabled;
-                env.Ssao.Intensity = MathF.Max(0f, data.SsaoIntensity);
-                env.Ssao.Radius = MathF.Max(0f, data.SsaoRadius);
-                env.Ssao.Power = MathF.Max(0f, data.SsaoPower);
+            env.Ssgi.Enabled = data.Ssgi.Enabled;
+            env.Ssgi.Intensity = MathF.Max(0f, data.Ssgi.Intensity);
 
-                env.Ssil.Enabled = data.SsilEnabled;
-                env.Ssil.GiIntensity = MathF.Max(0f, data.SsilGiIntensity);
-                env.Ssil.AoIntensity = MathF.Max(0f, data.SsilAoIntensity);
-                env.Ssil.Radius = MathF.Max(0f, data.SsilRadius);
+            env.Ssr.Enabled = data.Ssr.Enabled;
 
-                env.Ssgi.Enabled = data.SsgiEnabled;
-                env.Ssgi.Intensity = MathF.Max(0f, data.SsgiIntensity);
-
-                env.Ssr.Enabled = data.SsrEnabled;
-
-                env.Dof.Mode = data.DofEnabled ? R3D_cs.DoF.Enabled : R3D_cs.DoF.Disabled;
-                env.Dof.FocusPoint = MathF.Max(0f, data.DofFocusDistance);
-                env.Dof.MaxBlurSize = MathF.Max(0f, data.DofMaxBlurSize);
-            }
+            env.Dof.Mode = data.Dof.Enabled ? R3D_cs.DoF.Enabled : R3D_cs.DoF.Disabled;
+            env.Dof.FocusPoint = MathF.Max(0f, data.Dof.FocusDistance);
+            env.Dof.MaxBlurSize = MathF.Max(0f, data.Dof.MaxBlurSize);
 
             R3D.SetEnvironmentEx(env);
         }
 
-        private void UpdateSkybox(EnvironmentData data)
+        private static R3D_cs.Fog MapFog(FogMode mode) => mode switch
         {
-            string? path = data.Skybox ? ResolveTexturePath(data.SkyboxPath) : null;
-            if (path == _skyboxPath && (path == null || _skybox.Texture != 0))
-                return;
-
-            if (_hasAmbientMap)
-            {
-                R3D.UnloadAmbientMap(_ambientMap);
-                _ambientMap = default;
-                _hasAmbientMap = false;
-            }
-
-            if (_skybox.Texture != 0)
-            {
-                R3D.UnloadCubemap(_skybox);
-                _skybox = default;
-            }
-
-            _skyboxPath = path;
-            if (path == null)
-                return;
-
-            _skybox = R3D.LoadCubemap(path, R3D_cs.CubemapLayout.AutoDetect);
-            if (_skybox.Texture == 0)
-                return;
-
-            _ambientMap = R3D.GenAmbientMap(_skybox, AmbientFlags.Illumination | AmbientFlags.Reflection);
-            _hasAmbientMap = _ambientMap.Irradiance != 0 || _ambientMap.Prefilter != 0;
-        }
-
-        private static R3D_cs.Fog MapFog(EnvironmentFogMode mode) => mode switch
-        {
-            EnvironmentFogMode.Linear => R3D_cs.Fog.Linear,
-            EnvironmentFogMode.ExponentialSquared => R3D_cs.Fog.EXP2,
-            EnvironmentFogMode.Exponential => R3D_cs.Fog.Exp,
+            FogMode.Linear => R3D_cs.Fog.Linear,
+            FogMode.ExponentialSquared => R3D_cs.Fog.EXP2,
+            FogMode.Exponential => R3D_cs.Fog.Exp,
             _ => R3D_cs.Fog.Disabled,
         };
 
-        private static R3D_cs.Tonemap MapTonemap(EnvironmentTonemapMode mode) => mode switch
+        private static R3D_cs.Tonemap MapTonemap(TonemapMode mode) => mode switch
         {
-            EnvironmentTonemapMode.Linear => R3D_cs.Tonemap.Linear,
-            EnvironmentTonemapMode.Reinhard => R3D_cs.Tonemap.Reinhard,
-            EnvironmentTonemapMode.Filmic => R3D_cs.Tonemap.Filmic,
-            EnvironmentTonemapMode.Aces => R3D_cs.Tonemap.Aces,
-            EnvironmentTonemapMode.Agx => R3D_cs.Tonemap.Agx,
+            TonemapMode.Linear => R3D_cs.Tonemap.Linear,
+            TonemapMode.Reinhard => R3D_cs.Tonemap.Reinhard,
+            TonemapMode.Filmic => R3D_cs.Tonemap.Filmic,
+            TonemapMode.Aces => R3D_cs.Tonemap.Aces,
+            TonemapMode.Agx => R3D_cs.Tonemap.Agx,
             _ => R3D_cs.Tonemap.Filmic,
         };
 
-        private static R3D_cs.Bloom MapBloom(EnvironmentBloomMode mode) => mode switch
+        private static R3D_cs.Bloom MapBloom(BloomMode mode) => mode switch
         {
-            EnvironmentBloomMode.Mix => R3D_cs.Bloom.Mix,
-            EnvironmentBloomMode.Additive => R3D_cs.Bloom.Additive,
-            EnvironmentBloomMode.Screen => R3D_cs.Bloom.Screen,
+            BloomMode.Mix => R3D_cs.Bloom.Mix,
+            BloomMode.Additive => R3D_cs.Bloom.Additive,
+            BloomMode.Screen => R3D_cs.Bloom.Screen,
             _ => R3D_cs.Bloom.Disabled,
         };
 
-        private R3DCamera ResolveCamera()
+        private static R3DCamera BuildCamera(in RenderView view)
         {
-            CameraData? chosen = null;
-            if (_packet != null)
-            {
-                foreach (var camera in _packet.Cameras)
-                {
-                    if (!camera.Active) continue;
-                    if (camera.IsCurrent)
-                    {
-                        chosen = camera;
-                        break;
-                    }
-                    chosen ??= camera;
-                }
-            }
+            Matrix4x4 world;
+            if (!Matrix4x4.Invert(view.View, out world))
+                world = Matrix4x4.Identity;
 
-            return chosen is { } data
-                ? BuildCamera(data)
-                : BuildDefaultCamera();
-        }
-
-        private static R3DCamera BuildCamera(CameraData data)
-        {
-            var world = data.World;
-            var position = new Vector3(world.M41, world.M42, world.M43);
-
+            var position = world.Translation;
             var forward = new Vector3(-world.M31, -world.M32, -world.M33);
-            if (forward.LengthSquared() < 1e-8f) forward = -Vector3.UnitZ;
+            if (forward.LengthSquared() < 1e-8f)
+                forward = -Vector3.UnitZ;
             forward = Vector3.Normalize(forward);
 
             var up = new Vector3(world.M21, world.M22, world.M23);
@@ -595,12 +1346,14 @@ namespace Rockstar
                 up = MathF.Abs(forward.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
             up = Vector3.Normalize(up - forward * Vector3.Dot(up, forward));
 
-            bool orthographic = data.Projection == V12CameraProjection.Orthographic;
+            bool orthographic = view.ProjectionMetadata.Kind == ProjectionKind.Orthographic;
             float fov = orthographic
-                ? (data.OrthoSize > 0f ? data.OrthoSize * 2f : 10f)
-                : (data.FieldOfView > 0f ? data.FieldOfView : 75f);
+                ? MathF.Max(0.01f, view.ProjectionMetadata.OrthoSize * 2f)
+                : view.ProjectionMetadata.FovY > 0f
+                    ? view.ProjectionMetadata.FovY
+                    : DeriveFov(view.Projection);
 
-            var rl = new RlCamera3D
+            var rl = new Camera3D
             {
                 Position = position,
                 Target = position + forward,
@@ -610,316 +1363,215 @@ namespace Rockstar
             };
 
             var camera = R3D.CameraFromRL(rl);
-            camera.NearPlane = data.NearClip > 0f ? data.NearClip : 0.05f;
-            camera.FarPlane = data.FarClip > camera.NearPlane ? data.FarClip : 1000f;
+            camera.NearPlane = Math.Max(0.001f, view.ProjectionMetadata.Near);
+            camera.FarPlane = Math.Max(camera.NearPlane, view.ProjectionMetadata.Far);
+
+            if (!orthographic && view.ProjectionMetadata.FovY <= 0f)
+                camera.Fovy = fov;
+
             return camera;
         }
 
-        private static R3DCamera BuildDefaultCamera()
+        private static float DeriveFov(in Matrix4x4 projection)
         {
-            var rl = new RlCamera3D
+            float m22 = MathF.Abs(projection.M22);
+            if (m22 <= 1e-6f)
+                return 75f;
+
+            float radians = 2f * MathF.Atan(1f / m22);
+            return Math.Clamp(radians * (180f / MathF.PI), 1f, 179f);
+        }
+
+        private static RlColor ClearColor(in ClearSettings clear, EnvironmentData environment) => clear.Mode switch
+        {
+            ClearMode.Color => ToRl(clear.Color),
+            ClearMode.Sky => ToRl(environment.Sky.Color, environment.Sky.Energy),
+            _ => new RlColor((byte)0, (byte)0, (byte)0, (byte)255),
+        };
+
+        // ── Validation and cleanup ─────────────────────────────────────────────
+
+        private void ValidateFrameLocked(in RenderFrame frame)
+        {
+            foreach (var view in frame.Views.Span)
             {
-                Position = new Vector3(3f, 3f, 6f),
-                Target = new Vector3(0f, 1f, 0f),
-                Up = Vector3.UnitY,
-                FovY = 75f,
-                Projection = RlProjection.Perspective,
+                if (view.Target is { } target)
+                    RequireLocked(target.Value, ResourceKind.RenderTarget);
+            }
+
+            if (frame.PresentTarget is { } present)
+                RequireLocked(present.Value, ResourceKind.RenderTarget);
+
+            foreach (var item in frame.Items.Span)
+            {
+                RequireLocked(item.Mesh.Value, ResourceKind.Mesh);
+                RequireLocked(item.Material.Value, ResourceKind.Material);
+
+                if (item.OverridesIndex < -1 || item.OverridesIndex >= frame.DrawOverrides.Length)
+                    RejectLocked($"Draw item for element {item.ElementId} has overrides index {item.OverridesIndex} outside the frame's {frame.DrawOverrides.Length} override tables.");
+            }
+
+            if (frame.Environment.Sky.Skybox is { } skybox)
+                RequireLocked(skybox.Value, ResourceKind.Texture);
+        }
+
+        private ResourceHandle NewHandleLocked() => new(++_nextId, 1, _epoch);
+
+        private void RequireAvailableLocked()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(R3DRenderer));
+            if (_lost) throw new RendererContractException("The renderer device is lost; no new work is accepted.");
+        }
+
+        private void RequireLocked(ResourceHandle handle, ResourceKind kind)
+        {
+            if (TryValidateLocked(handle, kind, out var error))
+                return;
+            RejectLocked(error);
+        }
+
+        private bool TryValidateLocked(ResourceHandle handle, ResourceKind kind, out string error)
+        {
+            if (handle.Id == 0)
+            {
+                error = $"{kind} handle is empty.";
+                return false;
+            }
+
+            if (handle.Epoch != _epoch)
+            {
+                error = $"{kind} {handle} belongs to {handle.Epoch}, current epoch is {_epoch}.";
+                return false;
+            }
+
+            bool exists = kind switch
+            {
+                ResourceKind.Mesh => _meshes.TryGetValue(handle.Id, out var mesh) && mesh.Handle.Generation == handle.Generation,
+                ResourceKind.Texture => _textures.TryGetValue(handle.Id, out var texture) && texture.Handle.Generation == handle.Generation,
+                ResourceKind.Shader => _shaders.TryGetValue(handle.Id, out var shader) && shader.Handle.Generation == handle.Generation,
+                ResourceKind.Material => _materials.TryGetValue(handle.Id, out var material) && material.Handle.Generation == handle.Generation,
+                ResourceKind.RenderTarget => _targets.TryGetValue(handle.Id, out var target) && target.Handle.Generation == handle.Generation,
+                _ => false,
             };
 
-            var camera = R3D.CameraFromRL(rl);
-            camera.NearPlane = 0.05f;
-            camera.FarPlane = 1000f;
-            return camera;
-        }
-
-        private R3DMesh? GetOrBuildMesh(MeshDraw draw)
-        {
-            var source = draw.Mesh;
-            if (source == null) return null;
-
-            long signature = ComputeMeshSignature(source);
-            if (_meshes.TryGetValue(source, out var existing))
+            if (!exists)
             {
-                if (existing.Signature == signature && R3D.IsMeshValid(existing.Mesh))
-                    return existing.Mesh;
-
-                R3D.UnloadMesh(existing.Mesh);
-                _meshes.Remove(source);
+                error = $"{kind} {handle} is stale or unknown.";
+                return false;
             }
 
-            var built = BuildMesh(source);
-            if (built == null) return null;
-
-            _meshes[source] = new MeshEntry { Mesh = built.Value, Signature = signature };
-            return built;
+            error = string.Empty;
+            return true;
         }
 
-        private static long ComputeMeshSignature(IMeshRenderable mesh)
+        private void ValidateMaterialBindingsLocked(
+            MaterialValue[] parameters,
+            MaterialTextureBinding[] textures)
         {
-            var hash = new HashCode();
-            hash.Add(RuntimeHelpers.GetHashCode(mesh.MeshPoints));
-            hash.Add(RuntimeHelpers.GetHashCode(mesh.Indices));
-            return hash.ToHashCode();
-        }
+            foreach (var binding in textures)
+                RequireLocked(binding.Texture.Value, ResourceKind.Texture);
 
-        private static R3DMesh? BuildMesh(IMeshRenderable source)
-        {
-            var points = source.MeshPoints;
-            var indices = source.Indices;
-            if (points == null || indices == null || points.Length < 9 || indices.Length < 3)
-                return null;
-
-            int vertexCount = points.Length / 3;
-            for (int i = 0; i < indices.Length; i++)
+            foreach (var parameter in parameters)
             {
-                if (indices[i] >= vertexCount)
-                    return null;
-            }
-
-            var positions = new Vector3[vertexCount];
-            var normals = new Vector3[vertexCount];
-            for (int i = 0; i < vertexCount; i++)
-            {
-                int p = i * 3;
-                positions[i] = new Vector3(
-                    (float)points[p],
-                    (float)points[p + 1],
-                    (float)points[p + 2]);
-            }
-
-            for (int t = 0; t < indices.Length; t += 3)
-            {
-                uint i0 = indices[t];
-                uint i1 = indices[t + 1];
-                uint i2 = indices[t + 2];
-
-                var p0 = positions[i0];
-                var p1 = positions[i1];
-                var p2 = positions[i2];
-                var normal = Vector3.Cross(p1 - p0, p2 - p0);
-
-                normals[i0] += normal;
-                normals[i1] += normal;
-                normals[i2] += normal;
-            }
-
-            for (int i = 0; i < vertexCount; i++)
-            {
-                var n = normals[i];
-                normals[i] = n.LengthSquared() > 1e-8f ? Vector3.Normalize(n) : Vector3.UnitY;
-            }
-
-            var uvs = BakePlanarUvs(positions, normals);
-
-            var data = R3D.CreateMeshData(vertexCount, indices.Length);
-            var vertices = data.Vertices;
-            var indexSpan = data.Indices;
-
-            for (int i = 0; i < vertexCount; i++)
-            {
-                vertices[i] = R3D.MakeVertex(
-                    positions[i],
-                    uvs[i],
-                    normals[i],
-                    new Vector4(1f, 0f, 0f, 1f),
-                    RlColor.White);
-            }
-
-            for (int i = 0; i < indices.Length; i++)
-                indexSpan[i] = indices[i];
-
-            var mesh = R3D.LoadMesh(R3D_cs.PrimitiveType.Triangles, data);
-            R3D.UnloadMeshData(data);
-            return mesh;
-        }
-
-        private static Vector2[] BakePlanarUvs(Vector3[] positions, Vector3[] normals)
-        {
-            var uvs = new Vector2[positions.Length];
-            if (positions.Length == 0) return uvs;
-
-            var min = positions[0];
-            var max = positions[0];
-            for (int i = 1; i < positions.Length; i++)
-            {
-                min = Vector3.Min(min, positions[i]);
-                max = Vector3.Max(max, positions[i]);
-            }
-
-            var size = max - min;
-            float sx = size.X > 1e-6f ? 1f / size.X : 0f;
-            float sy = size.Y > 1e-6f ? 1f / size.Y : 0f;
-            float sz = size.Z > 1e-6f ? 1f / size.Z : 0f;
-
-            for (int i = 0; i < positions.Length; i++)
-            {
-                var p = positions[i];
-                var n = normals[i];
-                float ax = MathF.Abs(n.X);
-                float ay = MathF.Abs(n.Y);
-                float az = MathF.Abs(n.Z);
-
-                if (ax >= ay && ax >= az)
-                    uvs[i] = new Vector2((p.Z - min.Z) * sz, (max.Y - p.Y) * sy);
-                else if (ay >= az)
-                    uvs[i] = new Vector2((p.X - min.X) * sx, (p.Z - min.Z) * sz);
-                else
-                    uvs[i] = new Vector2((p.X - min.X) * sx, (max.Y - p.Y) * sy);
-            }
-
-            return uvs;
-        }
-
-        private R3DMaterial GetOrBuildMaterial(MeshDraw draw)
-        {
-            long signature = ComputeMaterialSignature(draw);
-            if (_materials.TryGetValue(draw.ElementId, out var existing))
-            {
-                if (existing.Signature == signature)
-                    return existing.Material;
-
-                R3D.UnloadMaterial(existing.Material);
-                _materials.Remove(draw.ElementId);
-            }
-
-            var material = BuildMaterial(draw);
-            _materials[draw.ElementId] = new MaterialEntry
-            {
-                Material = material,
-                Signature = signature,
-            };
-            return material;
-        }
-
-        private static long ComputeMaterialSignature(in MeshDraw draw)
-        {
-            var hash = new HashCode();
-            hash.Add(draw.Albedo.ToArgb());
-            hash.Add(draw.EmissiveColor.ToArgb());
-            hash.Add(draw.EmissiveIntensity);
-            hash.Add(draw.Metallic);
-            hash.Add(draw.Roughness);
-            hash.Add(draw.AmbientOcclusion);
-            hash.Add(draw.Specular);
-            hash.Add(draw.NormalScale);
-            hash.Add(draw.AlphaCutoff);
-            hash.Add(draw.BlendMode);
-            hash.Add(draw.RenderPriority);
-            hash.Add(draw.Unlit);
-            hash.Add(draw.NoDepthTest);
-            hash.Add(draw.DoubleSided);
-            hash.Add(draw.CastShadows);
-            hash.Add(draw.ReceiveShadows);
-            hash.Add(draw.UvOffset);
-            hash.Add(draw.UvScale);
-            hash.Add(draw.TexturePath);
-            hash.Add(draw.NormalTexturePath);
-            hash.Add(draw.MetallicTexturePath);
-            hash.Add(draw.RoughnessTexturePath);
-            hash.Add(draw.OcclusionTexturePath);
-            hash.Add(draw.EmissionTexturePath);
-            return hash.ToHashCode();
-        }
-
-        private static R3DMaterial BuildMaterial(in MeshDraw draw)
-        {
-            var material = R3D.GetDefaultMaterial();
-            var tint = ToRl(draw.Albedo);
-
-            material.Albedo.Color = tint;
-            material.Orm.Occlusion = Math.Clamp(draw.AmbientOcclusion, 0f, 1f);
-            material.Orm.Roughness = Math.Clamp(draw.Roughness, 0f, 1f);
-            material.Orm.Metalness = Math.Clamp(draw.Metallic, 0f, 1f);
-            material.Orm.Specular = Math.Clamp(draw.Specular, 0f, 1f);
-            material.Normal.Scale = MathF.Max(0f, draw.NormalScale);
-            material.Emission.Color = ToRl(draw.EmissiveColor);
-            material.Emission.Energy = MathF.Max(0f, draw.EmissiveIntensity);
-            material.AlphaCutoff = Math.Clamp(draw.AlphaCutoff, 0f, 1f);
-            material.Priority = draw.RenderPriority;
-            material.Unlit = draw.Unlit;
-            material.UvOffset = draw.UvOffset;
-            material.UvScale = draw.UvScale.X == 0f && draw.UvScale.Y == 0f
-                ? Vector2.One
-                : draw.UvScale;
-            material.CullMode = draw.DoubleSided ? R3D_cs.CullMode.None : R3D_cs.CullMode.Back;
-            material.BlendMode = draw.BlendMode switch
-            {
-                MaterialBlendMode.Additive => R3D_cs.BlendMode.Additive,
-                MaterialBlendMode.Multiplicative => R3D_cs.BlendMode.Multiply,
-                _ => R3D_cs.BlendMode.Mix,
-            };
-            material.TransparencyMode = draw.BlendMode == MaterialBlendMode.Opaque && draw.Albedo.A >= 255
-                ? R3D_cs.TransparencyMode.Disabled
-                : R3D_cs.TransparencyMode.Alpha;
-
-            var albedoPath = ResolveTexturePath(draw.TexturePath);
-            if (albedoPath != null)
-                material.Albedo = R3D.LoadAlbedoMap(albedoPath, tint);
-
-            var normalPath = ResolveTexturePath(draw.NormalTexturePath);
-            if (normalPath != null)
-                material.Normal = R3D.LoadNormalMap(normalPath, draw.NormalScale);
-
-            var ormPath = ResolveTexturePath(draw.MetallicTexturePath)
-                ?? ResolveTexturePath(draw.RoughnessTexturePath)
-                ?? ResolveTexturePath(draw.OcclusionTexturePath);
-            if (ormPath != null)
-                material.Orm = R3D.LoadOrmMap(ormPath, draw.AmbientOcclusion, draw.Roughness, draw.Metallic, draw.Specular);
-
-            var emissionPath = ResolveTexturePath(draw.EmissionTexturePath);
-            if (emissionPath != null)
-                material.Emission = R3D.LoadEmissionMap(emissionPath, ToRl(draw.EmissiveColor), draw.EmissiveIntensity);
-
-            return material;
-        }
-
-        private static string? ResolveTexturePath(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-                return null;
-
-            var resolver = GameRoot.Instance?.Registry?.Get<IAssetResolver>();
-
-            string candidate = path;
-            if (path.StartsWith("v12://", StringComparison.OrdinalIgnoreCase))
-                candidate = resolver?.Resolve(path) ?? path;
-            else if (path.StartsWith("res://", StringComparison.OrdinalIgnoreCase))
-                candidate = resolver?.Resolve("v12://" + path.Substring(6).TrimStart('/')) ?? path;
-            else if (!Path.IsPathRooted(path) && resolver != null)
-                candidate = resolver.Resolve("v12://" + path.TrimStart('/'));
-
-            if (candidate.StartsWith("v12://", StringComparison.OrdinalIgnoreCase)
-                || candidate.StartsWith("res://", StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            if (File.Exists(candidate))
-                return Path.GetFullPath(candidate);
-
-            var raw = V12AssetResolver.ResolveGlobal(path);
-            return File.Exists(raw) ? Path.GetFullPath(raw) : null;
-        }
-
-        private void UnloadMesh(IMeshRenderable mesh)
-        {
-            if (_meshes.TryGetValue(mesh, out var entry))
-            {
-                R3D.UnloadMesh(entry.Mesh);
-                _meshes.Remove(mesh);
+                if (parameter.Kind == MaterialValueKind.Texture)
+                    RequireLocked(parameter.TextureValue.Value, ResourceKind.Texture);
             }
         }
 
-        private void UnloadMaterial(long elementId)
+        private bool IsTextureReferencedLocked(uint textureId)
         {
-            if (_materials.TryGetValue(elementId, out var entry))
+            foreach (var material in _materials.Values)
             {
-                R3D.UnloadMaterial(entry.Material);
-                _materials.Remove(elementId);
+                foreach (var binding in material.Textures)
+                {
+                    if (binding.Texture.Value.Id == textureId) return true;
+                }
+
+                foreach (var parameter in material.Parameters)
+                {
+                    if (parameter.Kind == MaterialValueKind.Texture && parameter.TextureValue.Value.Id == textureId)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void RejectLocked(string message)
+        {
+            _diagnostics.Add(message);
+            throw new RendererContractException(message);
+        }
+
+        private void WarnOnceLocked(string key, string message)
+        {
+            if (_warned.TryAdd(key, 0))
+                Console.Error.WriteLine(message);
+        }
+
+        private void ClearResourcesLocked()
+        {
+            foreach (var record in _meshes.Values)
+            {
+                if (R3D.IsMeshValid(record.Mesh))
+                    R3D.UnloadMesh(record.Mesh);
+            }
+            _meshes.Clear();
+
+            foreach (var shader in _shaders.Values)
+            {
+                if (shader.HasCustom)
+                    R3D.UnloadSurfaceShader(shader.Custom);
+            }
+            _shaders.Clear();
+
+            _materials.Clear();
+
+            foreach (var target in _targets.Values)
+            {
+                if (Raylib.IsRenderTextureValid(target.Target))
+                    Raylib.UnloadRenderTexture(target.Target);
+            }
+            _targets.Clear();
+
+            foreach (var texture in _textures.Values)
+            {
+                if (texture.Owner is null && Raylib.IsTextureValid(texture.Texture))
+                    Raylib.UnloadTexture(texture.Texture);
+            }
+            _textures.Clear();
+        }
+
+        private void DestroyLightsLocked()
+        {
+            foreach (var record in _lights.Values)
+            {
+                R3D.DisableLight(record.Handle);
+                R3D.DestroyLight(record.Handle);
+            }
+            _lights.Clear();
+
+            if (_defaultLight is { } fallback)
+            {
+                R3D.DisableLight(fallback);
+                R3D.DestroyLight(fallback);
+                _defaultLight = null;
             }
         }
 
-        private static RlColor ToRl(DrawingColor color)
-        {
-            return new RlColor(color.R, color.G, color.B, color.A);
-        }
+        private static RlColor ToRl(Vector4 color) => new(
+            ToByte(color.X),
+            ToByte(color.Y),
+            ToByte(color.Z),
+            ToByte(color.W));
+
+        private static RlColor ToRl(Vector3 color, float energy = 1f) => new(
+            ToByte(color.X * energy),
+            ToByte(color.Y * energy),
+            ToByte(color.Z * energy),
+            (byte)255);
+
+        private static byte ToByte(float value) =>
+            (byte)Math.Clamp((int)MathF.Round(value * 255f), 0, 255);
     }
 }

@@ -1,4 +1,4 @@
-// HelloDotnet - V12 game pak entry point
+﻿// HelloDotnet - V12 game pak entry point
 using V12;
 using V12.Components;
 using V12.Core;
@@ -34,7 +34,7 @@ namespace hellodotnet
             spinner.SetPosition(0,1,0);
             var mesh = new BoxMesh();
             spinner.AddComponent(mesh);
-            spinner.AddComponent(new MeshRenderer() {Mesh = mesh});
+            spinner.AddComponent(new MeshRendererComponent() {Mesh = mesh});
             spinner.AddComponent(new DefaultScript());
             world.AddElement(spinner);
         }

@@ -62,6 +62,20 @@ that the first `EntityAuthority` message it receives is understood.
 session.LocalPlayerId = welcome.PlayerId;
 ```
 
+A local rig marked `NonPersistentComponent` is never delegated by the host: the
+host has no copy of it. The client must make it its own simulating user locally,
+or the rig is a replica and none of its `Simulator` components tick:
+
+```csharp
+// Client, once it knows its player id. Local only: the host has no such element,
+// so never go through AssignSimulatingUser (which broadcasts).
+if (rigElement.Uid == Guid.Empty) rigElement.Uid = Guid.NewGuid();
+session.Authorities.Assign(session.World, rigElement, session.LocalPlayerId);
+```
+
+Do this after the snapshot: the assignment is keyed by the world id, and applying
+a snapshot can rebind it.
+
 If `LocalPlayerId` stays 0, the client treats every element as a replica: no
 components tick, no poses are sent, no physics is stepped. That is a safe
 default, not a broken state.
@@ -172,6 +186,16 @@ The body is destroyed and recreated when the role flips, so a follower never
 keeps the inertia of the dynamic body it replaced. The flip happens on the first
 tick after the assignment arrives.
 
+## Vehicles
+
+`V12.Vehicle` uses the same rule. The chassis is the delegated element;
+`VehicleComponent` runs on the simulator, `VehicleVisualComponent` runs on
+followers, and `VehicleAuthorityComponent` claims the chassis when a local
+player sits in its `SeatComponent`. A car needs a stable chassis `Uid`;
+`VehicleBuilder` assigns one. Replica wheels use synced absolute visual values
+rather than local prediction, so every peer sees the same steering and
+suspension pose. See [`VEHICLE.md`](VEHICLE.md#multiplayer-and-the-simulating-user).
+
 ## Values vs poses
 
 - **Poses** travel as `WorldElementUpdate`. A client may only send them for
@@ -186,6 +210,9 @@ tick after the assignment arrives.
 - **Poses.** A client may only report `LocalTransform` for elements it simulates.
   The host filters each `WorldElementUpdate` through `CanWrite` and trusts only
   the pose fields; name, description, parent and uid stay host-authoritative.
+  The filtered pose is applied with dirty capture suppressed and relayed
+  explicitly to the other peers, so the host never re-sends it as its own state
+  and the owner never receives its own pose back.
 - **Values.** `SyncBatch` keys are parsed back to their element and checked the
   same way, so a client cannot write a `SyncValue` or a `[Sync]` field on an
   element it does not simulate. Only the allowed entries are applied and relayed.

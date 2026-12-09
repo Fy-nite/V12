@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Numerics;
 using SpaceFlight.Components;
 using V12.Basic.Building;
@@ -391,11 +391,14 @@ public static class SpaceFlightScene
         // Keep the float bubble centred on the ship. The true position lives in
         // World.Origin (double); the ship, planets and camera stay in local
         // coordinates, so GPU/BEPU precision does not depend on the 270k-unit
-        // distance to the Sun.
+        // distance to the Sun. The ship shares Earth's ~12 km/s heliocentric
+        // track, so a small bubble would rebase several times a second. 100,000
+        // units still keeps float32 local precision around a centimetre, and at
+        // this speed rebases about every eight seconds.
         var floatingOrigin = new FloatingOriginComponent
         {
             Anchor = ship,
-            Threshold = 2000f,
+            Threshold = 100_000f,
         };
         floatingOrigin.Rebased += (world, origin, delta) =>
             Console.WriteLine(
@@ -413,8 +416,8 @@ public static class SpaceFlightScene
             Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f),
             Scale = new Vector3(12f),
         };
-        shipModel.AddComponent(new ModelInstance("v12://Assets/rocket.glb"));
         ship.AddChild(shipModel);
+        ModelImporter.Import(shipModel, "v12://Assets/rocket.glb");
 
         var plume = new Element("ThrustPlume");
         var plumeMesh = new ConeMesh("ThrustPlume")
@@ -424,7 +427,7 @@ public static class SpaceFlightScene
             Slices = 24,
         };
         plume.AddComponent(plumeMesh);
-        plume.AddComponent(new MeshRenderer { Mesh = plumeMesh });
+        plume.AddComponent(new MeshRendererComponent { Mesh = plumeMesh });
         plume.AddComponent(new MaterialComponent
         {
             R = 1f,
@@ -481,7 +484,7 @@ public static class SpaceFlightScene
             HalfWidth = OrbitLineHalfWidth,
         };
         liveOrbitElement.AddComponent(liveOrbit);
-        liveOrbitElement.AddComponent(new MeshRenderer { Mesh = liveOrbit });
+        liveOrbitElement.AddComponent(new MeshRendererComponent { Mesh = liveOrbit });
         liveOrbitElement.AddComponent(new MaterialComponent
         {
             R = 0f,
@@ -555,7 +558,7 @@ public static class SpaceFlightScene
             Slices = 64,
         };
         navballBall.AddComponent(navballBallMesh);
-        navballBall.AddComponent(new MeshRenderer { Mesh = navballBallMesh });
+        navballBall.AddComponent(new MeshRendererComponent { Mesh = navballBallMesh });
         navballBall.AddComponent(new MaterialComponent
         {
             R = 0.11f,
@@ -573,7 +576,7 @@ public static class SpaceFlightScene
             HalfWidth = 0.010f,
         };
         horizon.AddComponent(horizonCurve);
-        horizon.AddComponent(new MeshRenderer { Mesh = horizonCurve });
+        horizon.AddComponent(new MeshRendererComponent { Mesh = horizonCurve });
         horizon.AddComponent(new MaterialComponent
         {
             R = 0.86f,
@@ -593,7 +596,7 @@ public static class SpaceFlightScene
             HalfWidth = 0.007f,
         };
         meridian.AddComponent(meridianCurve);
-        meridian.AddComponent(new MeshRenderer { Mesh = meridianCurve });
+        meridian.AddComponent(new MeshRendererComponent { Mesh = meridianCurve });
         meridian.AddComponent(new MaterialComponent
         {
             R = 0.60f,
@@ -621,7 +624,7 @@ public static class SpaceFlightScene
             TubularSegments = 96,
         };
         housing.AddComponent(housingMesh);
-        housing.AddComponent(new MeshRenderer { Mesh = housingMesh });
+        housing.AddComponent(new MeshRendererComponent { Mesh = housingMesh });
         housing.AddComponent(new MaterialComponent
         {
             R = 0.46f,
@@ -680,7 +683,7 @@ public static class SpaceFlightScene
             Segments = 160,
         };
         ring.AddComponent(mesh);
-        ring.AddComponent(new MeshRenderer { Mesh = mesh });
+        ring.AddComponent(new MeshRendererComponent { Mesh = mesh });
         ring.AddComponent(new MaterialComponent
         {
             R = 0.74f,
@@ -747,7 +750,7 @@ public static class SpaceFlightScene
             TubularSegments = 256,
         };
         ring.AddComponent(mesh);
-        ring.AddComponent(new MeshRenderer { Mesh = mesh });
+        ring.AddComponent(new MeshRendererComponent { Mesh = mesh });
         ring.AddComponent(new MaterialComponent
         {
             R = 0.20f,
@@ -797,7 +800,7 @@ public static class SpaceFlightScene
             Slices = 64,
         };
         planet.AddComponent(mesh);
-        planet.AddComponent(new MeshRenderer { Mesh = mesh });
+        planet.AddComponent(new MeshRendererComponent { Mesh = mesh });
 
         var material = new MaterialComponent
         {
@@ -844,7 +847,7 @@ public static class SpaceFlightScene
             TubularSegments = 48,
         };
         ring.AddComponent(ringMesh);
-        ring.AddComponent(new MeshRenderer { Mesh = ringMesh });
+        ring.AddComponent(new MeshRendererComponent { Mesh = ringMesh });
         ring.AddComponent(new MaterialComponent
         {
             R = r,
@@ -870,7 +873,7 @@ public static class SpaceFlightScene
             Size = new Vector2(0.034f, 0.034f),
         };
         dot.AddComponent(dotMesh);
-        dot.AddComponent(new MeshRenderer { Mesh = dotMesh });
+        dot.AddComponent(new MeshRendererComponent { Mesh = dotMesh });
         dot.AddComponent(new MaterialComponent
         {
             R = r,

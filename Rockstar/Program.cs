@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Numerics;
 using System.Reflection;
@@ -9,9 +9,12 @@ using V12.Components;
 using V12.Components.Renderables;
 using V12.Components.UI;
 using V12.Core;
+using V12.Core.Input;
 using V12.Core.Interfaces.Renderer;
 using V12.Core.Networking;
+using V12.Hosting;
 using V12.Pak;
+using V12.Runtime;
 using UiButton = V12.Components.UI.ButtonComponent;
 
 namespace Rockstar
@@ -43,22 +46,48 @@ namespace Rockstar
 
             var root = new GameRoot();
             var renderer = new R3DRenderer();
-            var ui = new RaylibUIRenderer(Raylib.GetScreenWidth(), Raylib.GetScreenHeight());
 
-            root.Registry.Register("IRenderer", renderer);
-            root.Registry.RegisterOrReplace("IUIRenderer", ui);
+            // Editor hosts read the viewport registry while their pak
+            // initializes (the editor pak only creates its viewport
+            // interaction service — scene-view camera, picking, gizmo — when
+            // both InputService and IViewportRegistry are registered), so it
+            // must exist before any pak is started below.
+            root.Registry.RegisterOrReplace("IViewportRegistry", renderer);
+
             BasicRegistry.RegisterAll(root);
 
             int firstPakIndex = root.Gamepaks.Gamepaks.Count;
+            V12Host? pakHost = null;
 
             if (!options.Demo)
             {
-                string? pakPath = options.PakPath ?? FindSiblingPak();
-                if (pakPath != null)
+                pakHost = new V12Host(root, new V12HostOptions
                 {
-                    LoadPak(root, pakPath);
+                    ContentDirectory = AppContext.BaseDirectory,
+                    UseExecutableNameFallback = true,
+                    PakPath = options.PakPath,
+                    InitializeRoot = false,
+                    StartGamepaks = false,
+                });
+
+                try
+                {
+                    pakHost.Start();
                 }
-                else
+                catch (V12PakLoadException ex)
+                {
+                    Console.Error.WriteLine($"[Rockstar] {ex.Message}");
+                }
+
+                foreach (var diagnostic in pakHost.Diagnostics)
+                {
+                    string prefix = diagnostic.Severity == V12DiagnosticSeverity.Error ? "error" : "warning";
+                    Console.Error.WriteLine($"[Rockstar] {diagnostic.Code} ({prefix}): {diagnostic.Message}");
+                    if (!string.IsNullOrWhiteSpace(diagnostic.Suggestion))
+                        Console.Error.WriteLine($"  Fix: {diagnostic.Suggestion}");
+                }
+
+                if (pakHost.Source is null)
                 {
                     string gamepaksDirectory = ResolveGamepaksDirectory(options.GamepaksDirectory);
                     if (Directory.Exists(gamepaksDirectory))
@@ -72,7 +101,7 @@ namespace Rockstar
             root.Initialize();
 
             bool gamepakMode = false;
-            if (_loadedPak != null)
+            if (pakHost?.Source is not null)
             {
                 root.Gamepaks.InitializeAndStartFrom(firstPakIndex);
                 gamepakMode = true;
@@ -91,24 +120,65 @@ namespace Rockstar
 
             if (!gamepakMode)
             {
-                Console.WriteLine("[Rockstar] No gamepaks running � starting the built-in demo scene.");
+                Console.WriteLine("[Rockstar] No gamepaks running ï¿½ starting the built-in demo scene.");
                 var world = root.CreateWorld("Demo", "empty");
                 BuildDemoScene(world, root);
             }
 
+            SceneBootstrap.EnsureDefaultCamera(root);
+
+            // Audio and Paper UI belong to the renderer-agnostic host runtime.
+            // Rockstar supplies the Raylib image decoder plus the managed SVG
+            // rasterizer (Raylib/stb_image cannot read SVG); the new render
+            // contract draws the resulting UI draw items like any other mesh.
+            var assets = new GameRootAssetSource(root);
+            var host = new HostRuntime(root, new HostRuntimeOptions
+            {
+                UiWidth = Raylib.GetScreenWidth(),
+                UiHeight = Raylib.GetScreenHeight(),
+                UiScale = 1f,
+                EnableUi = true,
+                EnableAudio = false,
+                UiImageSource = new RaylibUiImageSource(assets),
+            });
+
+            var frameHost = new FrameHost(root, host, renderer, new FrameHostOptions
+            {
+                Width = Raylib.GetScreenWidth(),
+                Height = Raylib.GetScreenHeight(),
+                TextureLoader = path => RaylibTextureLoader.Load(path, assets),
+                SvgRasterizer = RaylibTextureLoader.LoadSvgContent,
+                Input = root.Registry.Get<InputService>(),
+                EnvironmentProvider = () => RenderEnvironmentCapture.Capture(root),
+            });
+            root.RenderPipeline = frameHost;
+
+            var runtime = new RockstarRuntime(root);
+            int viewportWidth = Raylib.GetScreenWidth();
+            int viewportHeight = Raylib.GetScreenHeight();
+
             while (!Raylib.WindowShouldClose())
             {
-                ui.Resize(Raylib.GetScreenWidth(), Raylib.GetScreenHeight());
-                ui.FeedInput(Raylib.IsWindowFocused());
+                int width = Raylib.GetScreenWidth();
+                int height = Raylib.GetScreenHeight();
+                if (width != viewportWidth || height != viewportHeight)
+                {
+                    viewportWidth = width;
+                    viewportHeight = height;
+                    frameHost.Resize(width, height);
+                    host.ResizeUi(width, height, 1f);
+                }
 
-                root.V12Tick(Raylib.GetFrameTime());
-
-                renderer.DrawFrame(ui.LastFrame, ui.Draw);
+                runtime.Tick(Raylib.GetFrameTime());
+                renderer.DrawFrame();
             }
 
-            ui.Dispose();
+            runtime.Dispose();
+            frameHost.Dispose();
+            host.Dispose();
             renderer.Dispose();
             root.Shutdown();
+            pakHost?.Dispose();
             _loadedPak?.Dispose();
             R3D.Close();
             Raylib.CloseWindow();
@@ -197,14 +267,23 @@ namespace Rockstar
             var ground = new Element("Ground");
             ground.LocalTransform = new TRS(new Vector3(0f, -0.25f, 0f));
             ground.AddComponent(groundMesh);
-            ground.AddComponent(new MeshRenderer { Mesh = groundMesh });
+            ground.AddComponent(new MeshRendererComponent { Mesh = groundMesh });
             ground.AddComponent(new MaterialComponent(0.24f, 0.27f, 0.31f, 1f, 0.05f, 0.75f));
             world.AddElement(ground);
 
             world.AddElement(new Element("Environment")
             {
                 Components = {
-                    new EnvironmentComponent() {
+                    new EnvironmentComponent()
+                    {
+                        VolumetricFogEnabled = true,
+                        VolumetricFogDensity = 0.02f,
+                        VolumetricFogAnisotropy = 0.6f,
+                        VolumetricFogLength = 48f,
+                        VolumetricFogSkyAffect = 0.35f,
+                        FogR = 0.62f,
+                        FogG = 0.70f,
+                        FogB = 0.82f,
                     }
                 }
             });
@@ -213,7 +292,7 @@ namespace Rockstar
             var cube = new Element("Cube");
             cube.LocalTransform = new TRS(new Vector3(0f, 1f, 0f));
             cube.AddComponent(cubeMesh);
-            cube.AddComponent(new MeshRenderer { Mesh = cubeMesh });
+            cube.AddComponent(new MeshRendererComponent { Mesh = cubeMesh });
             cube.AddComponent(new MaterialComponent(0.85f, 0.36f, 0.16f, 1f, 0.15f, 0.4f));
             world.AddElement(cube);
 
@@ -221,7 +300,7 @@ namespace Rockstar
             var sphere = new Element("Sphere");
             sphere.LocalTransform = new TRS(new Vector3(2.2f, 1.2f, 0f));
             sphere.AddComponent(sphereMesh);
-            sphere.AddComponent(new MeshRenderer { Mesh = sphereMesh });
+            sphere.AddComponent(new MeshRendererComponent { Mesh = sphereMesh });
             sphere.AddComponent(new MaterialComponent(0.2f, 0.55f, 0.85f, 1f, 0.6f, 0.25f));
             world.AddElement(sphere);
 

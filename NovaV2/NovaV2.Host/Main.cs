@@ -1,4 +1,4 @@
-using Godot;
+﻿using Godot;
 using NovaV2.Hosting;
 using System;
 using System.Collections.Generic;
@@ -38,9 +38,10 @@ public partial class Main : Node3D
         //   --world <relative>      world file inside --game (default Scenes/Main.worldml)
         //
         // With no arguments the host looks for a pak named after its own
-        // executable, then any *.v12pak at the package root. The last case is
-        // the Android path: the APK has no writable folder beside its
-        // executable, so the export ships res://MyGame.v12pak instead.
+        // executable, then any *.v12pak at the package root or in
+        // res://gamepaks. The last case is the Android path: the APK has no
+        // writable folder beside its executable, so the export ships
+        // res://MyGame.v12pak (or res://gamepaks/MyGame.v12pak) instead.
         //
         // `--game` deliberately wins over the implicit fallback. An exported
         // build ships a pak, and loading it as well would select the pak's
@@ -68,23 +69,22 @@ public partial class Main : Node3D
 
         var root = new GameRoot();
 
+        // Publish the platform argument view for gamepaks. GameRoot already parsed
+        // the process args; Godot knows which tokens are user args after `--`, and
+        // combining both makes `-- --host` and `--host` equally valid.
+        var launchTokens = new List<string>(OS.GetCmdlineUserArgs());
+        launchTokens.AddRange(OS.GetCmdlineArgs());
+        root.LaunchArguments = LaunchArguments.Parse(launchTokens);
+
         // The WorldML parser resolves component types by scanning loaded
-        // assemblies, and .NET loads them lazily. Touch the engine assemblies
-        // that carry world components so a scene resolves even when the game
-        // ships no gamepak (a gamepak normally pulls these in itself).
+        // assemblies, and .NET loads them lazily. Touch the core engine
+        // assemblies that carry world components. Gameplay packages
+        // (Basic/Physics/Gravity/Voxel/Skeletal) are pak-owned now: a game that
+        // uses them ships them in its pak, so the host no longer force-loads
+        // those assemblies.
         _ = typeof(V12.Components.CameraComponent);
         _ = typeof(V12.Components.MeshComponent);
-        _ = typeof(V12.Components.Renderables.MeshAsset);
-        // Skeletal components live in their own package; touch one so the
-        // WorldML parser can resolve SkeletalManagerComponent/SkeletalPlayerComponent.
-        // KeepAlive is deliberate: a bare `typeof` can be optimized away.
-        GC.KeepAlive(typeof(V12.Skeletal.Components.SkeletalManagerComponent));
-
-        // Physics and gravity are transitive dependencies of Basic. Touch them
-        // here so their assemblies are loaded before any gamepak starts, which
-        // also makes GravitySourceComponent resolvable from WorldML.
-        GC.KeepAlive(typeof(V12.Physics.PhysicsService));
-        GC.KeepAlive(typeof(V12.Gravity.GravityField));
+        _ = typeof(V12.Components.Renderables.ModelInstance);
 
         bool hotReload = HasCommandLineFlag("--hot-reload") || HasCommandLineFlag("--live-scripts");
         if (hotReload && gameDir is null)
@@ -440,9 +440,9 @@ public partial class Main : Node3D
     /// Finds the game pak, in order: an explicit <c>--pak</c> (file or Godot
     /// path), a file named after the executable beside it, a
     /// <c>res://&lt;exe-name&gt;.v12pak</c>, then the first <c>*.v12pak</c> at
-    /// the package root. The last two are what an exported Android build uses:
-    /// the APK has no writable folder beside its executable, and the export
-    /// cannot rename that executable per game.
+    /// the package root or in <c>res://gamepaks</c>. The last two are what an
+    /// exported Android build uses: the APK has no writable folder beside its
+    /// executable, and the export cannot rename that executable per game.
     /// </summary>
     private static PakLocation ResolvePak(string? requested)
     {
@@ -496,7 +496,7 @@ public partial class Main : Node3D
         // A descriptor shipped inside the package names its pak by data, so the
         // executable name does not have to select the game. The dev inbox above
         // still wins, which is what makes a pushed build replace the shipped one.
-        if (ReadEmbeddedDescriptor() is { } embeddedDescriptor)
+        if (ReadEmbeddedDescriptor(out string descriptorDirectory) is { } embeddedDescriptor)
         {
             if (embeddedDescriptor.Parts is { Count: > 0 })
             {
@@ -510,7 +510,7 @@ public partial class Main : Node3D
             {
                 string resource = pakName.StartsWith("res://", StringComparison.OrdinalIgnoreCase)
                     ? pakName
-                    : "res://" + pakName;
+                    : descriptorDirectory + pakName;
 
                 if (Godot.FileAccess.FileExists(resource))
                 {
@@ -565,36 +565,58 @@ public partial class Main : Node3D
     }
 
     /// <summary>
-    /// <c>res://game.json</c> when the export shipped one. Godot's
-    /// <see cref="Godot.FileAccess"/> is the only way to read it inside an APK.
+    /// <c>res://game.json</c> when the export shipped one, then
+    /// <c>res://gamepaks/game.json</c>. Godot's <see cref="Godot.FileAccess"/> is
+    /// the only way to read it inside an APK. <paramref name="directory"/> is the
+    /// folder the descriptor was found in, so a relative <c>pak</c> name resolves
+    /// beside it instead of always against the package root.
     /// </summary>
-    private static V12GameDescriptor? ReadEmbeddedDescriptor()
+    private static V12GameDescriptor? ReadEmbeddedDescriptor(out string directory)
     {
-        try
+        foreach (string candidate in new[] { "res://", "res://gamepaks/" })
         {
-            string path = "res://" + V12GameDescriptor.FileName;
-            if (!Godot.FileAccess.FileExists(path))
-                return null;
+            directory = candidate;
+            try
+            {
+                string path = candidate + V12GameDescriptor.FileName;
+                if (!Godot.FileAccess.FileExists(path))
+                    continue;
 
-            return V12GameDescriptor.Parse(Godot.FileAccess.GetFileAsString(path));
+                return V12GameDescriptor.Parse(Godot.FileAccess.GetFileAsString(path));
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning(
+                    $"[NovaV2.Host] Could not read {candidate}{V12GameDescriptor.FileName}: {ex.Message}");
+            }
         }
-        catch (Exception ex)
-        {
-            GD.PushWarning($"[NovaV2.Host] Could not read {V12GameDescriptor.FileName}: {ex.Message}");
-            return null;
-        }
+
+        directory = "res://";
+        return null;
     }
 
     /// <summary>
-    /// First <c>*.v12pak</c> at the package root, alphabetically. Android
-    /// exports put content inside the APK, where this is the normal discovery
-    /// path; a desktop source run can use it too.
+    /// First <c>*.v12pak</c> at the package root, then in <c>res://gamepaks</c>,
+    /// alphabetically. Android exports put content inside the APK, where this is
+    /// the normal discovery path; a desktop source run can use it too.
     /// </summary>
     private static string? FindEmbeddedPak()
     {
+        foreach (string directory in new[] { "res://", "res://gamepaks/" })
+        {
+            string? pak = FindEmbeddedPakIn(directory);
+            if (pak is not null)
+                return pak;
+        }
+
+        return null;
+    }
+
+    private static string? FindEmbeddedPakIn(string directory)
+    {
         try
         {
-            foreach (string file in DirAccess.GetFilesAt("res://")
+            foreach (string file in DirAccess.GetFilesAt(directory)
                          .OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
             {
                 if (!file.EndsWith(".v12pak", StringComparison.OrdinalIgnoreCase))
@@ -605,12 +627,12 @@ public partial class Main : Node3D
                 if (V12PakParts.IsPartFile(file))
                     continue;
 
-                return "res://" + file;
+                return directory + file;
             }
         }
         catch (Exception ex)
         {
-            GD.Print($"[NovaV2.Host] Could not scan res:// for a pak: {ex.Message}");
+            GD.Print($"[NovaV2.Host] Could not scan {directory} for a pak: {ex.Message}");
         }
 
         return null;
@@ -727,7 +749,7 @@ public partial class Main : Node3D
         var world = root.CreateWorld("NovaV2 Demo");
         world.TickingEnabled = true;
 
-        // Mount the repo's sample models as v12://samples/… so demo elements
+        // Mount the repo's sample models as v12://samples/â€¦ so demo elements
         // can reference them by URI instead of a machine-specific path.
         var samplesDir = Path.GetFullPath(Path.Combine(
             ProjectSettings.GlobalizePath("res://"), "..", "..", "V12-Samples"));
@@ -782,7 +804,7 @@ public partial class Main : Node3D
         cube.SetRotation(22f, 32f, 0f);
         var box = new V12BoxMesh();
         cube.AddComponent(box);
-        cube.AddComponent(new MeshRenderer { Mesh = box });
+        cube.AddComponent(new MeshRendererComponent { Mesh = box });
         cube.AddComponent(new MaterialComponent
         {
             R = 1f,
@@ -795,19 +817,19 @@ public partial class Main : Node3D
         });
         world.AddElement(cube);
 
-        // Desk.glb loaded straight from the samples mount. ModelInstance rebuilds
-        // the file's own node hierarchy as elements and gives each mesh part a
-        // MaterialComponent filled from the material the file carries, so the
-        // desk arrives textured (wood diffuse + packed roughness + normal map)
-        // and stays editable part by part. Raw bounds are 4 x 2.3 x 2.1 units,
-        // so a 0.5 scale reads as a desk beside the 1-unit cube and puts its base
-        // on the ground plane.
+        // Desk.glb loaded straight from the samples mount. The importer builds
+        // the file's node hierarchy as elements and gives each mesh part a
+        // StaticMesh + renderer + MaterialComponent, so the desk arrives
+        // textured (wood diffuse + packed roughness + normal map) and stays
+        // editable part by part. Raw bounds are 4 x 2.3 x 2.1 units, so a 0.5
+        // scale reads as a desk beside the 1-unit cube and puts its base on the
+        // ground plane.
         var desk = new Element("Desk");
         desk.SetPosition(3.0f, 0.575f, -3.6f);
         desk.SetRotation(0f, -28f, 0f);
         desk.AddComponent(new ScaleComponent(0.5f));
-        desk.AddComponent(new ModelInstance("v12://samples/Desk.glb"));
         world.AddElement(desk);
+        ModelImporter.Import(desk, "v12://samples/Desk.glb");
 
         if (root.Registry.Get("UIBuilder")?.ServiceInstance is UIBuilder ui)
         {

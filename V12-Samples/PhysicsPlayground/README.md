@@ -55,4 +55,5 @@ vcsdk pack V12-Samples/PhysicsPlayground -o bin/PhysicsPlayground.v12pak --no-re
 
 The rig is marked `NonPersistentComponent`, so it is never in the snapshot. On a
 client, `PhysicsPlaygroundNet` makes the rig its own simulating user locally so
-the controller, motor and camera keep ticking on a replica world.
+the controller, `PlayerRigComponent` and `PlayerViewRigComponent` keep ticking on
+a replica world.

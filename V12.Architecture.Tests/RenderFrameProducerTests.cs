@@ -338,6 +338,59 @@ public sealed class RenderFrameProducerTests
         renderer.Submit(lease);
     }
 
+    [Fact]
+    public void Producer_EmitsSpritesAndSvgsAsDrawItems()
+    {
+        using var renderer = new NullRenderer();
+        using var producer = new RenderFrameProducer(
+            renderer,
+            1280,
+            720,
+            textureLoader: _ => NewTexture(),
+            svgRasterizer: (_, _, _) => NewTexture());
+
+        var snapshot = new FrameSnapshot();
+        snapshot.Renderables.Add(new RenderableSnapshot
+        {
+            ElementId = 10,
+            NodeType = SnapshotNodeType.Sprite,
+            Transform = Matrix4x4.CreateTranslation(1f, 2f, 3f),
+            TextureSource = "textures/sprite.png",
+            SizeX = 2f,
+            SizeY = 1f,
+            Tint = Color.White,
+            LayerMask = RenderLayers.Default,
+        });
+        snapshot.Renderables.Add(new RenderableSnapshot
+        {
+            ElementId = 11,
+            NodeType = SnapshotNodeType.Svg,
+            Transform = Matrix4x4.Identity,
+            SvgContent = "<svg xmlns='http://www.w3.org/2000/svg'/>",
+            SizeX = 1f,
+            SizeY = 1f,
+            Tint = Color.Red,
+            LayerMask = RenderLayers.Default,
+        });
+
+        Assert.True(producer.TryBuild(snapshot, NewEnv.Default, 0f, 0.016f, out var lease));
+        var frame = lease!.Frame;
+
+        Assert.Equal(2, frame.Items.Length);
+        foreach (var item in frame.Items.Span)
+        {
+            Assert.True(item.Mesh.IsValid);
+            Assert.True(item.Material.IsValid);
+            Assert.Equal(-1, item.SkinIndex);
+            Assert.Equal(-1, item.OverridesIndex);
+        }
+
+        Assert.Equal(2, producer.Resources.MeshCount);
+        Assert.Equal(2, producer.Resources.MaterialCount);
+
+        renderer.Submit(lease);
+    }
+
     private static TextureData NewTexture() => new(
         TextureDimension.Texture2D,
         1,

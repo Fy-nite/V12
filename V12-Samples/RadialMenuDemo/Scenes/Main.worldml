@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<World name="RadialMenuDemo">
+  <Element name="Sun">
+    <Component type="TransformComponent" X="0" Y="8" Z="4" RotationX="-42" RotationY="-32" RotationZ="0" />
+    <Component type="GenericLightComponent" ColorR="1" ColorG="0.96" ColorB="0.9" Energy="1.15" Type="Directional" Range="100" Angle="45" SpotSoftness="0.5" ShadowEnabled="True" />
+  </Element>
+
+  <Element name="Environment">
+    <Component type="EnvironmentComponent" Mode="SolidColor" SkyR="0.08" SkyG="0.09" SkyB="0.11" AmbientR="0.24" AmbientG="0.25" AmbientB="0.28" AmbientEnergy="1" ShadowsEnabled="True" ShadowDistance="60" ShadowBias="2" ShadowNormalBias="1" ShadowOpacity="1" />
+  </Element>
+
+  <Element name="Camera">
+    <Component type="TransformComponent" X="0" Y="3.4" Z="8.5" RotationX="-14" RotationY="0" RotationZ="0" />
+    <Component type="CameraComponent" Projection="Perspective" Fov="58" NearClip="0.05" FarClip="500" OrthoSize="5" IsCurrent="True" />
+  </Element>
+
+  <Element name="Ground">
+    <Component type="TransformComponent" X="0" Y="-0.1" Z="0" />
+    <Component type="MeshComponent" Shape="Box" Width="26" Height="0.2" Depth="20" />
+    <Component type="MeshRenderer" MeshTargetName="Mesh" />
+    <Component type="MaterialComponent" R="0.15" G="0.16" B="0.18" A="1" Metallic="0" Roughness="0.95" />
+  </Element>
+
+  <Element name="Plinth">
+    <Component type="TransformComponent" X="0" Y="0.6" Z="0" />
+    <Component type="MeshComponent" Shape="Box" Width="2.6" Height="1.2" Depth="2.0" />
+    <Component type="MeshRenderer" MeshTargetName="Mesh" />
+    <Component type="MaterialComponent" R="0.26" G="0.25" B="0.23" A="1" Roughness="0.8" />
+  </Element>
+
+  <Element name="Target">
+    <Component type="TransformComponent" X="0" Y="2.05" Z="0" RotationY="20" />
+    <Component type="MeshComponent" Shape="Box" Width="1.6" Height="1.6" Depth="1.6" />
+    <Component type="MeshRenderer" MeshTargetName="Mesh" />
+    <Component type="MaterialComponent" R="0.92" G="0.62" B="0.24" A="1" Roughness="0.5" Metallic="0.1" />
+    <Component type="ScaleComponent" ScaleX="1" ScaleY="1" ScaleZ="1" />
+  </Element>
+
+  <!-- One world-space wheel per side. Same components a game can place on any
+       3D surface: the menu has no input, the pad add-on is bolted on. -->
+  <Element name="LeftWheelPanel">
+    <Component type="TransformComponent" X="-1.35" Y="2.3" Z="5.0" RotationY="6" />
+    <Component type="ScaleComponent" ScaleX="1.55" ScaleY="1.55" ScaleZ="1" />
+    <Component type="CanvasComponent" ScreenSpace="false" Width="440" Height="440" Priority="2" />
+    <Element name="LeftWheel">
+      <Component type="RadialMenuComponent" CenterOnOwner="False" RingSize="440" ItemWidth="140" ItemHeight="38" />
+      <Component type="RadialMenuControllerComponent" OpenMode="SingleButton" OpenButton="LeftShoulder" />
+    </Element>
+  </Element>
+
+  <Element name="RightWheelPanel">
+    <Component type="TransformComponent" X="1.35" Y="2.3" Z="5.0" RotationY="-6" />
+    <Component type="ScaleComponent" ScaleX="1.55" ScaleY="1.55" ScaleZ="1" />
+    <Component type="CanvasComponent" ScreenSpace="false" Width="440" Height="440" Priority="2" />
+    <Element name="RightWheel">
+      <Component type="RadialMenuComponent" CenterOnOwner="False" RingSize="440" ItemWidth="140" ItemHeight="38" />
+      <Component type="RadialMenuControllerComponent" OpenMode="SingleButton" OpenButton="RightShoulder" Stick="Right" />
+    </Element>
+  </Element>
+
+  <Element name="Demo">
+    <Component type="RadialMenuDemoController" />
+  </Element>
+
+  <Element name="Hud">
+    <Component type="CanvasComponent" ScreenSpace="true" AnchorX="0" AnchorY="0" />
+    <Element name="HudCard">
+      <Component type="RectComponent" Width="472" Height="108" BackgroundColor="#0B0C10E8" CornerRadius="6" BorderWidth="1" BorderColor="#2B2F37" />
+      <Element name="HudRoot">
+        <Component type="VLayoutComponent" Spacing="4" Padding="12" />
+        <Element name="Title">
+          <Component type="LabelComponent" Text="Radial Menu Demo" FontSize="15" />
+          <Component type="UIStyleComponent" Flat="true" StyleHint="title" />
+        </Element>
+        <Element name="Hint">
+          <Component type="LabelComponent" Text="LB + left stick = colour  ·  RB + right stick = motion  ·  release confirms  ·  B cancels" FontSize="10.5" />
+          <Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+        </Element>
+        <Element name="ButtonRow">
+          <Component type="HLayoutComponent" Spacing="8" />
+          <Element name="ColourButton">
+            <Component type="V12.Components.UI.ButtonComponent" Label="Colour (LB)" Action="openColour" />
+            <Component type="LayoutElementComponent" PreferredWidth="106" PreferredHeight="28" />
+          </Element>
+          <Element name="MotionButton">
+            <Component type="V12.Components.UI.ButtonComponent" Label="Motion (RB)" Action="openMotion" />
+            <Component type="LayoutElementComponent" PreferredWidth="106" PreferredHeight="28" />
+          </Element>
+          <Element name="WheelStatus">
+            <Component type="LabelComponent" Text="ready" FontSize="10.5" />
+            <Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+          </Element>
+        </Element>
+      </Element>
+    </Element>
+  </Element>
+</World>

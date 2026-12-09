@@ -1,5 +1,5 @@
+using System.Reflection;
 using V12.Pak;
-using V12.Rendering;
 
 namespace V12.Hosting;
 
@@ -15,6 +15,42 @@ public sealed class V12HostOptions
     /// the descriptor and the executable-name fallback.
     /// </summary>
     public string? PakPath { get; set; }
+
+    /// <summary>
+    /// An already-resolved pak source. Wins over every other option; a shell
+    /// uses it when it handled discovery itself (for example <c>res://</c>).
+    /// </summary>
+    public V12PakSource? Source { get; set; }
+
+    /// <summary>
+    /// Opens a pak embedded in the host's package. Checked after the dev inbox,
+    /// so a pushed build still replaces the one shipped in an APK.
+    /// </summary>
+    public Func<Stream>? OpenPak { get; set; }
+
+    /// <summary>Identity of <see cref="OpenPak"/>, used for logs and the cache stem.</summary>
+    public string? EmbeddedPakName { get; set; }
+
+    /// <summary>
+    /// Where the extraction cache lives. Set on mobile to a persistent user
+    /// directory, because the OS may clear the temp directory.
+    /// </summary>
+    public string? PakCacheDirectory { get; set; }
+
+    /// <summary>
+    /// Directory of loose <c>.v12shader</c> manifests to register before content
+    /// loads. A pak's own shaders are registered automatically.
+    /// </summary>
+    public string? ShaderDirectory { get; set; }
+
+    /// <summary>
+    /// Host hook for loading pak DLLs into the shell's assembly load context
+    /// (Godot's plugin context). Null keeps <c>Assembly.LoadFrom</c>.
+    /// </summary>
+    public Func<string, Assembly>? AssemblyLoader { get; set; }
+
+    /// <summary>Host hook for finding an already-loaded assembly by simple name.</summary>
+    public Func<string, Assembly?>? AssemblyFinder { get; set; }
 
     /// <summary>An already-parsed descriptor, for shells that read it themselves (for example <c>res://game.json</c>).</summary>
     public V12GameDescriptor? Descriptor { get; set; }
@@ -53,9 +89,17 @@ public sealed class V12HostOptions
 
     /// <summary>
     /// Call <see cref="V12.Core.GameRoot.Initialize"/> after content loads.
-    /// Disable in tests that only exercise pak resolution.
+    /// Disable in tests that only exercise pak resolution, or in shells that
+    /// need to load extra loose gamepaks before services initialize.
     /// </summary>
     public bool InitializeRoot { get; set; } = true;
+
+    /// <summary>
+    /// Call <c>InitializeAll</c>/<c>StartAll</c> on gamepaks carried by the pak.
+    /// A shell that selects or scans gamepaks itself can turn this off and drive
+    /// the loader after its own setup.
+    /// </summary>
+    public bool StartGamepaks { get; set; } = true;
 
     /// <summary>
     /// Configure Serilog through <see cref="V12.Core.GameRoot.ConfigureLogging"/>
@@ -69,12 +113,6 @@ public sealed class V12HostOptions
     /// before loading. Off by default: a local build is not a delivery.
     /// </summary>
     public bool VerifyParts { get; set; }
-
-    /// <summary>
-    /// Renderer backend. Null runs headless, which the engine already supports
-    /// (<c>GameRoot.Initialize</c> tolerates a missing <c>IRenderer</c>).
-    /// </summary>
-    public IRenderer? Renderer { get; set; }
 
     /// <summary>
     /// What to import from the pak. Defaults match a shipped game (code

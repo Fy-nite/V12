@@ -11,6 +11,7 @@ using BepuUtilities.Memory;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
+using V12.Core.Diagnostics;
 using V12.Core.Interfaces.Physics;
 using V12.Physics.Extensions;
 
@@ -85,6 +86,8 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
     {
         if (Simulation != null) return;
 
+        using var _zone = V12Profiler.BeginZone("Physics.Initialize", V12Profiler.Colors.Physics);
+
         _bufferPool = new BufferPool();
         _threadDispatcher = new ThreadDispatcher(Environment.ProcessorCount);
         Simulation = Simulation.Create(_bufferPool, new NarrowPhaseCallbacks(_collisions),
@@ -110,32 +113,57 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
     {
         if (Simulation == null || deltaTime <= 0f) return;
 
+        using var _zone = V12Profiler.BeginZone("Physics.Step", V12Profiler.Colors.Physics);
+
         float maxSubStep = MaxSubStep > 0f ? MaxSubStep : 1f / 60f;
         float budget = MathF.Min(deltaTime, maxSubStep * MathF.Max(1, MaxSubStepsPerCall));
         int stepCount = Math.Max(1, (int)MathF.Ceiling(budget / maxSubStep - 1e-6f));
         float step = budget / stepCount;
 
+        if (V12Profiler.IsEnabled && stepCount > 1)
+            _zone.SetText($"{stepCount} substeps");
+
         // Continuous forces accumulate over the game tick. Applying them once
         // over the full budget gives the correct total impulse.
-        foreach (var body in _bodyMap.Values)
-            body.FlushPendingForces(budget);
+        using (V12Profiler.BeginZone("Physics.Step.FlushForces", V12Profiler.Colors.Physics))
+        {
+            foreach (var body in _bodyMap.Values)
+                body.FlushPendingForces(budget);
+        }
 
         for (int i = 0; i < stepCount; i++)
         {
+            using var _substep = V12Profiler.BeginZone("Physics.Substep", V12Profiler.Colors.Physics);
+
             // The active set can compact between substeps when a body sleeps.
             // Refresh the body index -> gravity scale mapping before every step,
             // otherwise a later substep applies another body's multiplier.
-            _gravity.Prepare(Simulation, _bodiesByHandle);
+            using (V12Profiler.BeginZone("Physics.Substep.Gravity", V12Profiler.Colors.Physics))
+                _gravity.Prepare(Simulation, _bodiesByHandle);
 
             // Rotation locks and damping are pre-integration state. Applying
             // them after Timestep let the body rotate for one step first.
-            ApplyBodySettings(step);
+            using (V12Profiler.BeginZone("Physics.Substep.BodySettings", V12Profiler.Colors.Physics))
+                ApplyBodySettings(step);
 
-            Simulation.Timestep(step, _threadDispatcher);
+            using (V12Profiler.BeginZone("Physics.Substep.Integrate", V12Profiler.Colors.Physics))
+                Simulation.Timestep(step, _threadDispatcher);
         }
 
-        UpdateGrounded();
-        UpdateTriggers();
+        using (V12Profiler.BeginZone("Physics.Step.UpdateGrounded", V12Profiler.Colors.Physics))
+            UpdateGrounded();
+
+        using (V12Profiler.BeginZone("Physics.Step.UpdateTriggers", V12Profiler.Colors.Physics))
+            UpdateTriggers();
+
+        if (V12Profiler.IsConnected())
+        {
+            V12Profiler.Plot("Physics Bodies", _bodyMap.Count);
+            V12Profiler.Plot("Physics Statics", _staticMap.Count);
+            V12Profiler.Plot("Physics Triggers", _triggers.Count);
+            V12Profiler.Plot("Physics Substeps", stepCount);
+            V12Profiler.Plot("Physics Trigger Pairs", _triggerPairs.Count);
+        }
     }
 
     private void ApplyBodySettings(float deltaTime)
@@ -155,9 +183,12 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
 
     private void UpdateGrounded()
     {
+        int probes = 0;
+
         foreach (var body in _bodyMap.Values)
         {
             if (!body.IsDynamic || body.GroundProbeDistance <= 0f) continue;
+            probes++;
 
             var position = Simulation!.Bodies[body.Handle].Pose.Position;
 
@@ -174,6 +205,9 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
             Simulation.RayCast(position, down, body.GroundProbeDistance, _bufferPool!, ref handler);
             body.IsOnFloor = handler.HitFound && handler.T <= body.GroundProbeDistance;
         }
+
+        if (V12Profiler.IsConnected())
+            V12Profiler.Plot("Physics Ground Probes", probes);
     }
 
     private void UpdateTriggers()
@@ -364,6 +398,10 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
         if (Simulation == null || _bufferPool == null)
             throw new InvalidOperationException("PhysicsService.Initialize must run before CreateBody.");
 
+        using var _zone = V12Profiler.BeginZone("Physics.CreateBody", V12Profiler.Colors.Physics);
+        if (V12Profiler.IsEnabled)
+            _zone.SetText($"{desc.Type} {desc.Shape}");
+
         if (desc.Type == PhysicsBodyType.Static)
             return CreateStaticBody(desc);
 
@@ -408,7 +446,9 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
         {
             LinearDamping = desc.LinearDamping,
             AngularDamping = desc.AngularDamping,
-            GroundProbeDistance = isCharacter ? desc.Size.Y * 0.5f + 0.15f : 0f,
+            GroundProbeDistance = desc.GroundProbeDistance > 0f
+                ? desc.GroundProbeDistance
+                : (isCharacter ? desc.Size.Y * 0.5f + 0.15f : 0f),
         };
 
         _bodyMap[id] = body;
@@ -437,6 +477,8 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
 
     void IPhysicsBackend.DestroyBody(IPhysicsBody body)
     {
+        using var _zone = V12Profiler.BeginZone("Physics.DestroyBody", V12Profiler.Colors.Physics);
+
         if (body is BepuStaticBody s)
         {
             if (!_staticMap.Remove(s.Id)) return;
@@ -473,11 +515,21 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
     }
 
     bool IPhysicsBackend.Raycast(in Ray ray, out RaycastHit hit)
+        => RaycastInternal(ray, ignore: null, out hit);
+
+    bool IPhysicsBackend.Raycast(in Ray ray, IPhysicsBody? ignore, out RaycastHit hit)
+        => RaycastInternal(ray, ignore as BepuPhysicsBody, out hit);
+
+    private bool RaycastInternal(in Ray ray, BepuPhysicsBody? ignore, out RaycastHit hit)
     {
         hit = default;
         if (Simulation == null || _bufferPool == null) return false;
 
+        using var _zone = V12Profiler.BeginZone("Physics.Raycast", V12Profiler.Colors.Physics);
+
         var hitHandler = new RayHitHandler();
+        if (ignore is not null)
+            hitHandler.IgnoreHandle = ignore.Handle;
         Simulation.RayCast(ray.Origin, ray.Direction, ray.MaxDistance, _bufferPool, ref hitHandler);
 
         if (!hitHandler.HitFound) return false;
@@ -509,6 +561,8 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
     {
         hit = default;
         if (Simulation == null || _bufferPool == null) return false;
+
+        using var _zone = V12Profiler.BeginZone("Physics.Raycast", V12Profiler.Colors.Physics);
 
         var hitHandler = new RayHitHandler();
         Simulation.RayCast(origin, direction, maxDistance, _bufferPool, ref hitHandler);

@@ -21,6 +21,7 @@ public sealed class BoundaryTests
     private static readonly Assembly Physics = typeof(V12.Physics.PhysicsService).Assembly;
     private static readonly Assembly Gravity = typeof(V12.Gravity.GravityField).Assembly;
     private static readonly Assembly Voxel = typeof(V12.Voxel.VoxelTerrain).Assembly;
+    private static readonly Assembly Vehicle = typeof(V12.Vehicle.VehicleComponent).Assembly;
     private static readonly Assembly Pak = typeof(V12.Pak.V12PakLoader).Assembly;
     private static readonly Assembly Editor = typeof(V12.Editor.IViewportInteraction).Assembly;
     private static readonly Assembly Bindings = typeof(V12.Bindings.V12LinkedAssemblies).Assembly;
@@ -55,6 +56,23 @@ public sealed class BoundaryTests
     [Fact]
     public void Voxel_ShouldNotDependOn_RendererOrToolAssemblies()
         => AssertNoDependency(Voxel, RendererAndToolDependencies);
+
+    [Fact]
+    public void Vehicle_ShouldNotDependOn_RendererOrToolAssemblies()
+        => AssertNoDependency(Vehicle, RendererAndToolDependencies);
+
+    [Fact]
+    public void Vehicle_ProjectFile_ShouldReference_EnginePhysicsAndBasicOnly()
+    {
+        var csproj = ReadRepoFile("V12.Vehicle", "V12.Vehicle.csproj");
+
+        Assert.Contains("V12EngineProject", csproj, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("V12PhysicsProject", csproj, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("V12BasicProject", csproj, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("V12GravityProject", csproj, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Godot", csproj, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("MonoGame", csproj, StringComparison.OrdinalIgnoreCase);
+    }
 
     [Fact]
     public void Voxel_ShouldNotDependOn_PhysicsOrGameplayLayer()
@@ -160,6 +178,68 @@ public sealed class BoundaryTests
 
         Assert.DoesNotContain("V12EditorProject", csproj, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("V12.Editor", csproj, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Skeletal_ShouldNotDependOn_RendererOrToolAssemblies()
+        => AssertNoDependency(typeof(V12.Skeletal.ISkeletalAnimator).Assembly, RendererAndToolDependencies);
+
+    [Fact]
+    public void NovaV2RendererProject_ShouldReference_OnlyEngineAndRendering()
+    {
+        var csproj = ReadRepoFile("NovaV2", "NovaV2.Shared", "NovaV2.Shared.csproj");
+
+        Assert.Contains("V12EngineProject", csproj, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("V12RenderingProject", csproj, StringComparison.OrdinalIgnoreCase);
+
+        // The renderer realizes poses; it does not own animation, IK, gameplay
+        // modules, pak loading or UI. A direct reference to any of these is how
+        // the boundary regresses.
+        string[] forbidden =
+        {
+            "V12SkeletalProject",
+            "V12PaperProject",
+            "V12PakProject",
+            "V12AudioOwnAudioProject",
+            "V12BasicProject",
+            "V12BindingsProject",
+            "V12VoxelProject",
+            "V12HostProject",
+        };
+
+        foreach (string reference in forbidden)
+            Assert.DoesNotContain(reference, csproj, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RendererContract_ShouldNotDependOn_EngineGameplayTypes()
+        => AssertNoDependency(typeof(V12.Rendering.IRenderer).Assembly, "V12.Core", "V12.Components");
+
+    [Fact]
+    public void RendererTextureLoaders_ShouldNotReachForGameRoot()
+    {
+        string[] files =
+        {
+            Path.Combine("NovaV2", "NovaV2.Shared", "GodotTextureLoader.cs"),
+            Path.Combine("Rockstar", "RaylibTextureLoader.cs"),
+            Path.Combine("Rockstar", "R3DRenderer.cs"),
+        };
+
+        foreach (string relative in files)
+        {
+            string text = ReadRepoFile(relative);
+            Assert.DoesNotContain("GameRoot", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("IAssetResolver", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void RendererScaffold_ShouldNotTeachGameRootPipelines()
+    {
+        string text = ReadRepoFile("V12-Sdk", "Commands", "RendererProjectScaffolder.cs");
+        Assert.DoesNotContain("Render(GameRoot", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("HostPipeline", text, StringComparison.Ordinal);
+        Assert.Contains("IRenderAssetSource", text, StringComparison.Ordinal);
     }
 
     private static void AssertNoDependency(Assembly assembly, params string[] forbidden)

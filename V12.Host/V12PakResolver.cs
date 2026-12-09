@@ -4,21 +4,26 @@ using V12.Pak;
 namespace V12.Hosting;
 
 /// <summary>A pak the host should run, and why it was chosen.</summary>
-/// <param name="Path">Absolute path to the <c>.v12pak</c>, or to its first part when split.</param>
-/// <param name="Origin">Short tag for logs: <c>argument</c>, <c>dev-inbox</c>, <c>descriptor</c>, <c>executable-name</c>.</param>
+/// <param name="Path">Absolute path to the <c>.v12pak</c>, its first part, or the embedded resource name.</param>
+/// <param name="Origin">Short tag for logs: <c>argument</c>, <c>dev-inbox</c>, <c>descriptor</c>, <c>executable-name</c>, <c>embedded</c>.</param>
 /// <param name="Descriptor">The descriptor that named the pak, when one did.</param>
 /// <param name="Parts">Every part file, in order, when the pak is split. Null for a whole archive.</param>
+/// <param name="OpenStream">Opens an embedded pak (Godot's <c>res://</c>). Null for file-backed paks.</param>
 public sealed record V12PakSource(
     string Path,
     string Origin,
     V12GameDescriptor? Descriptor = null,
-    IReadOnlyList<string>? Parts = null)
+    IReadOnlyList<string>? Parts = null,
+    Func<Stream>? OpenStream = null)
 {
     /// <summary>The files to load: the parts in order, or the single archive.</summary>
     public IReadOnlyList<string> Files => Parts is { Count: > 0 } ? Parts : new[] { Path };
 
     /// <summary>True when the archive is split across several files.</summary>
     public bool IsSplit => Parts is { Count: > 1 };
+
+    /// <summary>True when the pak lives inside the host's package instead of on disk.</summary>
+    public bool IsEmbedded => OpenStream is not null;
 }
 
 /// <summary>
@@ -45,6 +50,11 @@ public static class V12PakResolver
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        // A shell that already resolved the source (for example an embedded
+        // res:// pak) hands it over directly.
+        if (options.Source is not null)
+            return options.Source;
+
         if (!string.IsNullOrWhiteSpace(options.PakPath))
         {
             string path = Path.GetFullPath(options.PakPath);
@@ -70,6 +80,14 @@ public static class V12PakResolver
             string candidate = Path.Combine(directory, InboxFileName);
             if (File.Exists(candidate))
                 return new V12PakSource(Path.GetFullPath(candidate), "dev-inbox");
+        }
+
+        if (options.OpenPak is not null && !string.IsNullOrWhiteSpace(options.EmbeddedPakName))
+        {
+            return new V12PakSource(
+                options.EmbeddedPakName!,
+                "embedded",
+                OpenStream: options.OpenPak);
         }
 
         var (descriptor, descriptorPath) = ResolveDescriptor(options);

@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Numerics;
 using System.Text.Json;
 using V12.Components;
@@ -355,7 +355,7 @@ public sealed class MultiplayerBootstrap : ComponentBase
 
         var mesh = new BoxMesh { Size = new Vector3(0.65f, 1.3f, 0.65f) };
         element.AddComponent(mesh);
-        element.AddComponent(new MeshRenderer { Mesh = mesh });
+        element.AddComponent(new MeshRendererComponent { Mesh = mesh });
         element.AddComponent(new MaterialComponent(
             0.24f, 0.62f, 0.95f, 1f, metallic: 0.1f, roughness: 0.5f));
         element.AddComponent(new MultiplayerAvatarComponent
@@ -408,7 +408,7 @@ public sealed class MultiplayerBootstrap : ComponentBase
         };
         var mesh = new BoxMesh { Size = size };
         part.AddComponent(mesh);
-        part.AddComponent(new MeshRenderer { Mesh = mesh });
+        part.AddComponent(new MeshRendererComponent { Mesh = mesh });
         part.AddComponent(new MaterialComponent(
             color.X, color.Y, color.Z, 1f, metallic: 0.05f, roughness: 0.5f));
         return part;
@@ -417,7 +417,7 @@ public sealed class MultiplayerBootstrap : ComponentBase
     private static void HideVisuals(IWorldElement element)
     {
         foreach (var component in element.Components.ToArray())
-            if (component is MeshRenderer or MeshComponent)
+            if (component is MeshRendererComponent or MeshComponent)
                 element.RemoveComponent(component);
 
         foreach (var child in element.Children.ToArray())

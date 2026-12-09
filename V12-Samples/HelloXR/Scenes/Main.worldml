@@ -28,6 +28,7 @@
 
 	<Element name="Player">
 		<Component type="TransformComponent" X="0" Y="0" Z="0" />
+		<Component type="PlayerRigComponent" XrInput="True" Walk="True" MoveSpeed="2.2" LookSpeed="1.8" />
 		<Component type="HelloXRController" />
 
 		<Element name="XRRig">

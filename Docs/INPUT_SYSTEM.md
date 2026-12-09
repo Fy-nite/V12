@@ -133,6 +133,38 @@ actions.BindVector2("Look", "look_right", "look_left", "look_up", "look_down");
 - `BindVector2(action, +X, -X, +Y, -Y)` creates `action_X` and `action_Y`, read
   back with `GetVector2(action)`.
 
+### Per-device bindings
+
+Pad bindings are device-agnostic by default: `BindButton("Jump", GamepadButton.A)`
+answers to any connected pad. Use the device overloads when two controllers must
+stay separate:
+
+```csharp
+// Player 1 pad.
+actions.BindButton("Jump", 0, GamepadButton.A);
+actions.BindVector2("Move", 0, GamepadAxis.LeftX, GamepadAxis.LeftY);
+
+// Player 2 pad.
+actions.BindButton("Jump", 1, GamepadButton.A);
+actions.BindVector2("Move", 1, GamepadAxis.LeftX, GamepadAxis.LeftY);
+
+// Append instead of replace, for example a keyboard fallback:
+actions.AddAxis("Move_X", InputKey.D, InputKey.A);
+```
+
+The existing overloads without a device keep working and use
+`InputActionMap.AnyDevice` internally. Device ids come from
+`InputEvent.Device`, which the NovaV2 host fills from Godot's connected-pad
+index.
+
+The same per-device state is available to tooling without an action map:
+
+```csharp
+IReadOnlyList<PadInputState> pads = inputService.GetPadStates();
+PadInputState? pad = inputService.GetPadState(device);
+int last = inputService.LastPadDevice;
+```
+
 ### Delta axes
 
 Mouse and touch hosts publish raw travel in pixels, which can be larger than

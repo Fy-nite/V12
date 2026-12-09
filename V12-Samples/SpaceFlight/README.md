@@ -70,6 +70,30 @@ falling around Earth while Earth orbits the Sun, all driven by point-mass
 | `T` | Cycle attitude: prograde, retrograde, tidal lock, free |
 | `R` | Reset the ship to its starting circular orbit |
 
+A pad drives the same actions through the same `InputActionMap`, so the
+keyboard and a controller work at the same time and neither has to be
+selected:
+
+| Gamepad | Action |
+|---|---|
+| Left stick | Yaw (X) and pitch (Y) the ship |
+| Right stick | Pan and tilt the chase camera |
+| LB / RB | Roll left / right |
+| RT | Continuous nose thrust, proportional to the trigger |
+| A / B | Prograde / retrograde impulse burn |
+| X | Cycle attitude: prograde, retrograde, tidal lock, free |
+| Y | Toggle the planet orbit view and the ship chase camera |
+| D-pad left / right | Slow the simulation down / speed it up |
+| D-pad up / down | Zoom in / out one notch |
+| Back | Reset the ship to its starting circular orbit |
+
+Stick values pass through a per-axis deadzone
+(`SpaceFlightInputComponent.StickDeadzone`, 0.18) with the remaining travel
+rescaled, so a resting pad cannot slowly drift the ship. Space still reports
+full throttle on the button path; the trigger scales the impulse between 0 and
+1 and shortens the exhaust cone to match. Shoulders are digital, so roll (like
+`Q`/`E`) is a fixed rate rather than a proportional axis.
+
 `WASD` drops the attitude hold into `Free` as soon as you touch it, so the
 ship keeps the attitude you dial in. Press `T` to cycle back to prograde or
 tidal lock. `Space` thrusts along the current nose direction, not along the
@@ -78,18 +102,23 @@ velocity vector, so it is also an attitude-control tool.
 Time scale changes the engine fixed clock, so physics and planet motion speed
 up. The fixed-step budget stays at 8 steps per rendered frame; raising it with
 warp made high speeds run hundreds of physics steps per frame and collapse the
-frame rate. Camera pan/tilt, mouse look and manual `WASD`/`Q`/`E` rotation use
-real frame time instead of simulation time, so they stay responsive at any warp
-level. Wheel zoom is a discrete notch step, so warp cannot stretch it either.
+frame rate. Camera pan/tilt, mouse look, the sticks and manual `WASD`/`Q`/`E`
+rotation use real frame time instead of simulation time, so they stay
+responsive at any warp level. Wheel and d-pad zoom are discrete notch steps, so
+warp cannot stretch them either.
 
 `B` and `N` are real impulses on the ship body. The live orbit tube is computed
 from `V12.Gravity.OrbitalState` around the body whose sphere of influence
 currently contains the ship. Fly into the Moon's SOI and the tube recentres on
 the Moon; the telemetry, navball horizon and cinematic camera follow the same
 body. Its tube radius is constant, so a burn changes the ellipse without
-visibly fattening the line. The patched-conic field makes the local conic the
-only field acting inside the SOI, so the real path and the prediction agree
-until the ship crosses into the next frame.
+visibly fattening the line. The chase camera hides the live tube: a world-space
+tube that follows the ship is wider than the hull at that range, and a camera
+on the orbit tangent ends up looking along the ribbon. The cinematic orbit
+camera is where the projected trajectory is meant to be read. The patched-conic
+field makes the local two-body conic the only field acting inside the SOI, so
+the real path and the prediction agree until the ship crosses into the next
+frame.
 
 Central gravity applies no torque, so a body with no control keeps its
 orientation fixed in inertial space while the camera orbits the planet. The
@@ -108,12 +137,12 @@ the instrument.
 
 The chase camera captures its starting direction when you press `C`, then
 freezes it in world space. The ship's changing velocity and the gravity field
-no longer drag the camera around; only your arrow input or the mouse changes
-the view angle. Entering the chase camera also captures the pointer, so mouse
-look works immediately. `C` back to the cinematic view releases it, and the
-host's Escape fallback always gives the cursor back. Either mouse button from
-the orbit view is a shortcut that enters the chase camera and captures at the
-same time.
+no longer drag the camera around; only your arrow input, the right stick or the
+mouse changes the view angle. Entering the chase camera also captures the
+pointer, so mouse look works immediately. `C` back to the cinematic view
+releases it, and the host's Escape fallback always gives the cursor back. Either
+mouse button from the orbit view is a shortcut that enters the chase camera and
+captures at the same time.
 
 The mouse wheel zooms the chase camera in and out one notch at a time. In the
 cinematic planet-orbit view it scales the framing instead, so scrolling still
@@ -143,9 +172,11 @@ its global position is around 9,000,000 units from the Sun.
 
 The scene is Sun-centred, so the ship's true position is millions of units from
 the origin. `FloatingOriginComponent` on the ship keeps a local
-float bubble: when the ship drifts more than 2,000 units from the bubble
+float bubble: when the ship drifts more than 100,000 units from the bubble
 centre, every root transform, physics body, orbit centre and the camera move
 by `-shipPosition`, and `World.Origin` absorbs the shift in double precision.
+The larger threshold accounts for the ship sharing Earth's heliocentric speed;
+a 2,000-unit bubble rebased several times a second.
 
 Global position is `World.Origin + local transform`. The renderer and BEPU only
 ever see the local bubble; telemetry reports `global=(x,y,z)` and MCP
@@ -301,11 +332,17 @@ sink and prints what was enumerated.
 The solar system is assembled from independent point-mass
 `GravitySourceComponent`s. Each one carries an authored `SphereOfInfluence`, and
 the physics field uses the smallest containing frame instead of summing every
-source: inside Earth's SOI the Sun's un-cancelled pull would otherwise drag the
-ship out of its local orbit, because the planets are kinematic and do not fall
-around the Sun themselves. Outside every SOI only root sources (`SOI == 0`, the
-Sun here) act. A field with no authored SOIs still sums every source, so older
-scenes keep their behaviour.
+source. Inside a frame only the local body's two-body pull acts, plus the local
+body's scripted frame acceleration. That last term matters because the planets
+are kinematic: a scripted circular track accelerates toward its primary, but the
+physics backend never integrates it. Without the frame term a ship inside
+Earth's SOI would keep a world-space tangent velocity and drift outward instead
+of staying with the planet. The field deliberately omits ancestor tidal
+gradients, because the projected conic, reset speed and telemetry all use the
+local `mu`; in this compressed system the tidal term would be large enough to
+make the drawn path and the real trajectory disagree. Outside every SOI only
+root sources (`SOI == 0`, the Sun here) act. A field with no authored SOIs still
+sums every source, so older scenes keep their behaviour.
 
 The sample's SOIs are gameplay bubbles sized between the compressed orbits, not
 literal Hill spheres. Radius and surface gravity set each body's `mu`; the

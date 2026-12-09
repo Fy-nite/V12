@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>Finite.V12.Vehicle</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Charlie-san; Finite</Authors>
+    <Description>Raycast-suspension wheel vehicles for V12: wheels, tire and surface grip presets, drivetrains, seats and builders</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(V12EngineProject)" />
+    <ProjectReference Include="$(V12PhysicsProject)" />
+    <ProjectReference Include="$(V12BasicProject)" />
+  </ItemGroup>
+
+</Project>

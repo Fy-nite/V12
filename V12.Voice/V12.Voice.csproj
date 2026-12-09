@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <AssemblyName>V12.Voice</AssemblyName>
+    <RootNamespace>V12.Voice</RootNamespace>
+    <PackageId>Finite.V12.Voice</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Charlie-san; Finite</Authors>
+    <Description>
+      Transport- and backend-independent voice pipeline for V12: Opus framing,
+      packet headers, a jitter buffer with packet-loss concealment, and a sample
+      ring. No networking and no engine dependency, so it can be unit tested and
+      used by a console tool or a game server.
+    </Description>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.2" />
+  </ItemGroup>
+
+  <!-- Tracy client only when the build opts in (-p:V12Tracy=true); the
+       V12Trace shim compiles to no-ops without the TRACY define. -->
+  <ItemGroup Condition="'$(V12Tracy)' == 'true'">
+    <PackageReference Include="Tracy-CSharp" Version="0.13.1" />
+  </ItemGroup>
+
+</Project>

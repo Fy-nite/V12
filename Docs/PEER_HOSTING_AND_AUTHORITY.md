@@ -410,7 +410,7 @@ hostile." It is "clients and hosts may run different code."
 | SyncValue | Scoped by world, element, component; carries a `(clock, writerId)` last-write-wins stamp | Add region and epoch scoping; route writes through `CanWrite`. |
 | Remote writes | `SceneCommandApplier` rejects all writes to `WorldAuthority.Remote` | Allow writes to owned entities; reject everything else. |
 | Client simulation | `EntityAuthorityStore` maps each element to its simulating user; `World.Update` ticks a component only where its element is simulated. Host-side lookup is skipped while nothing is delegated. | Wire `CanWrite` into the value relay; add epoch fencing and the authority snapshot/message. |
-| Scene commands | Host or local only | Validate actor against authority and permissions. |
+| Scene commands | Host or local only for generic scene commands | Editor transform/spawn/delete/reparent/property/material/socket/duplicate/paint/undo/redo commands now validate the sender against `CanWrite`; extend the same check to the remaining scene commands. |
 | Held objects | `PhysicsBodyComponent.[Remote] Grab/GrabMove/Release` calls | Keep the transport; add an authority grant, epoch, timeout, and host reclaim. |
 | Host abstraction | `NetworkWorldLink` is direct host/client | Add `InProcessHost`, `LocalWorkerHost`, `RemoteRegionHost` behind one interface. |
 | Worker IPC | `IGameService` in process | Add supervisor, versioned IPC, limits, restart. |

@@ -44,6 +44,7 @@
   <Folder Name="/V12-Physics/">
     <Project Path="V12.Physics/V12.Physics.csproj" />
     <Project Path="V12.Gravity/V12.Gravity.csproj" />
+    <Project Path="V12.Vehicle/V12.Vehicle.csproj" />
     <Project Path="V12.Voxel/V12.Voxel.csproj" />
   </Folder>
   <Folder Name="/Tests/">
@@ -52,6 +53,9 @@
   </Folder>
   <Folder Name="/V12-Paper/">
     <Project Path="V12.Paper/V12.Paper.csproj" />
+  </Folder>
+  <Folder Name="/V12-Runtime/">
+    <Project Path="V12.Runtime/V12.Runtime.csproj" />
   </Folder>
   <Folder Name="/V12-Editor/">
     <Project Path="V12.Editor/V12.Editor.csproj" />
@@ -69,13 +73,18 @@
   <Folder Name="/V12-Audio/">
     <Project Path="V12.Audio/V12.Audio.csproj" />
     <Project Path="V12.Audio.OwnAudio/V12.Audio.OwnAudio.csproj" />
+    <Project Path="V12.Voice/V12.Voice.csproj" />
   </Folder>
   <Folder Name="/V12-Samples/">
+    <Project Path="V12-Samples/AvatarXR/AvatarXR.csproj" />
     <Project Path="V12-Samples/HelloDotnet/HelloDotnet.csproj" />
+    <Project Path="V12-Samples/HelloMultiplayer/HelloMultiplayer.csproj" />
     <Project Path="V12-Samples/MultiplayerDemo/MultiplayerDemo.csproj" />
     <Project Path="V12-Samples/PhysicsPlayground/PhysicsPlayground.csproj" />
+    <Project Path="V12-Samples/RadialMenuDemo/RadialMenuDemo.csproj" />
     <Project Path="V12-Samples/SpaceFlight/SpaceFlight.csproj" />
     <Project Path="V12-Samples/UiShowcase/UiShowcase.csproj" />
+    <Project Path="V12-Samples/VehicleDemo/VehicleDemo.csproj" />
     <Project Path="V12-Samples/VoxelPlanet/VoxelPlanet.csproj" />
   </Folder>
   <Folder Name="/V12-All/">
@@ -86,6 +95,9 @@
   </Folder>
   <Folder Name="/V12-Sdk/">
     <Project Path="V12-Sdk/V12.Sdk.csproj" />
+  </Folder>
+  <Folder Name="/Tools/">
+    <Project Path="tools/WorldMLSchemaGen/WorldMLSchemaGen.csproj" />
   </Folder>
   <Folder Name="/V12.Monogame/">
     <Project Path="V12.Monogame/Pulsar.Content/Pulsar.Content.csproj" />

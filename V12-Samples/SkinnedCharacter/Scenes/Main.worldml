@@ -27,12 +27,12 @@
     <Component type="CameraComponent" Projection="Perspective" Fov="45" NearClip="0.05" FarClip="200" OrthoSize="5" IsCurrent="True" />
   </Element>
 
+  <!-- The model importer builds the rig and skinned parts under this slot at
+       startup; the scene only owns the placement. -->
   <Element name="Character">
     <LocalTransform>
       <Position>0,0,0</Position>
     </LocalTransform>
-    <Component type="SkeletalManagerComponent" AssetPath="v12://Assets/CesiumMan.glb" SampleRate="30" AutoPlay="true" LoopOnLoad="true" />
-    <Component type="SkeletalPlayerComponent" Speed="1" LoopOnLoad="true" />
   </Element>
 
   <Element name="CameraRig">

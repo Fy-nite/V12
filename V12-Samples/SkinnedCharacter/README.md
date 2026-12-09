@@ -1,6 +1,6 @@
 # SkinnedCharacter
 
-A skinned, animated character in NovaV2, driven by `Prowl.Clay` (import) and
+A skinned, animated character in NovaV2, imported by Assimp and driven by
 `Prowl.Motion` (skeleton, clips, fades).
 
 ## What you see
@@ -48,11 +48,13 @@ engine code will throw `MissingMethodException` against a stale host.
 
 ## How it is wired
 
-- `Scenes/Main.worldml` holds the ground, camera, sun and a
-  `SkeletalManagerComponent` pointing at `v12://Assets/CesiumMan.glb`, plus a
-  `SkeletalPlayerComponent` for playback.
-- The manager imports the model once, builds its skeleton and clips, and creates
-  one child element per skinned submesh, each with its material.
+- `Scenes/Main.worldml` holds the ground, camera, sun and an empty `Character`
+  slot.
+- `SkinnedCharacterGamePack.OnStart` calls
+  `ModelImporter.Import(character, "v12://Assets/CesiumMan.glb")`. The importer
+  builds the `SkeletalManagerComponent`, `SkeletalPlayerComponent`, and one
+  `SkinnedMeshComponent` + `SkinnedMeshRendererComponent` + `MaterialComponent`
+  per skinned part.
 - `SkinnedCharacterController` drives the camera orbit and the player
   (`Play`, `Seek`, `Pause`, `Resume`), and uses `IMouseCapture` for the pointer
   lock.

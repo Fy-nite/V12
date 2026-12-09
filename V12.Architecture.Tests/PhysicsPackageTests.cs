@@ -252,6 +252,43 @@ public sealed class PhysicsPackageTests
     }
 
     [Fact]
+    public void DynamicBody_ProbesTheFloorWhenAsked()
+    {
+        using var service = CreateService();
+        service.Gravity = new Vector3(0f, -10f, 0f);
+        var backend = (IPhysicsBackend)service;
+
+        // Floor top is at y = 0.
+        backend.CreateBody(new PhysicsBodyDesc(
+            new Vector3(0f, -0.5f, 0f),
+            Quaternion.Identity,
+            MeshShape.Box,
+            new Vector3(20f, 1f, 20f),
+            mass: 1f,
+            type: PhysicsBodyType.Kinematic,
+            canSleep: false));
+
+        var capsule = backend.CreateBody(new PhysicsBodyDesc(
+            new Vector3(0f, 5f, 0f),
+            Quaternion.Identity,
+            MeshShape.Capsule,
+            new Vector3(0.6f, 1.8f, 0.6f),
+            mass: 1f,
+            type: PhysicsBodyType.Dynamic,
+            canSleep: false,
+            groundProbeDistance: 1f));
+
+        for (int i = 0; i < 300; i++)
+            service.Step(1f / 60f);
+
+        // A dynamic body does not probe by default; the explicit distance is what
+        // makes grounded state (and therefore jumping) available to a physical walk.
+        Assert.InRange(capsule.Position.Y, 0.85f, 1.0f);
+        Assert.True(capsule.IsOnFloor,
+            $"dynamic capsule was not grounded; y={capsule.Position.Y:F3}");
+    }
+
+    [Fact]
     public void DestroyBody_RemovesTheBodyFromTheSimulation()
     {
         using var service = CreateService();

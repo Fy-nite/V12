@@ -1,0 +1,72 @@
+<Project Sdk="Godot.NET.Sdk/4.8.0-beta.3">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>NovaV2.Host</RootNamespace>
+    <AssemblyName>NovaV2.Host</AssemblyName>
+    <!-- <EnableDynamicLoading>true</EnableDynamicLoading> -->
+  </PropertyGroup>
+
+  <!--
+    Embed the MCP probe in Debug builds. A packaged run has no modules/ folder
+    beside the executable: inside an APK System.IO cannot see anything, so the
+    probe has to arrive as an ordinary assembly reference and be reached through
+    the CLR. Debug and ExportDebug ship it; ExportRelease leaves both the
+    reference and the define out, so a shipped game carries no probe code.
+
+    Override with -p:V12EmbedMcpProbe=true|false, or set the same name as an
+    environment variable before invoking Godot (MSBuild reads env as properties).
+  -->
+  <PropertyGroup>
+    <V12EmbedMcpProbe Condition="'$(V12EmbedMcpProbe)' == '' and ('$(Configuration)' == 'Debug' or '$(Configuration)' == 'ExportDebug')">true</V12EmbedMcpProbe>
+    <V12EmbedMcpProbe Condition="'$(V12EmbedMcpProbe)' == ''">false</V12EmbedMcpProbe>
+    <DefineConstants Condition="'$(V12EmbedMcpProbe)' == 'true'">$(DefineConstants);V12_MCP_EMBEDDED</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NovaV2.Shared\NovaV2.Shared.csproj" />
+    <ProjectReference Include="$(V12HostProject)" />
+    <ProjectReference Include="$(V12EngineProject)" />
+    <ProjectReference Include="$(V12BasicProject)" />
+    <ProjectReference Include="$(V12PhysicsProject)" />
+    <ProjectReference Include="$(V12VehicleProject)" />
+    <ProjectReference Include="$(V12BindingsProject)" />
+    <ProjectReference Include="$(V12RuntimeProject)" />
+    <ProjectReference Include="$(V12RenderingProject)" />
+    <ProjectReference Include="$(V12PakProject)" />
+  </ItemGroup>
+
+  <!-- Debug-only: V12.MCP.Probe is the in-game half of V12 MCP. It is not
+       referenced by the engine, only by this shell, and only when
+       V12EmbedMcpProbe is on. A probe switch still gates whether it starts. -->
+  <ItemGroup Condition="'$(V12EmbedMcpProbe)' == 'true'">
+    <ProjectReference Include="$(V12MonorepoRoot)V12.MCP.Probe\V12.MCP.Probe.csproj" />
+  </ItemGroup>
+
+  <!--
+    Godot editor builds are RID-less, so NuGet native assets stay in the
+    package and the `runtimes/<rid>/native` folders in the output stay empty.
+    P/Invoke cannot find ownaudio_ffi.dll there, and the audio engine dies at
+    startup. Copy the current RID's native tree next to the managed host
+    assemblies; an export build has a RID and this is a no-op duplicate copy.
+  -->
+  <Target Name="CopyOwnAudioNative" AfterTargets="Build">
+    <PropertyGroup>
+      <_OwnAudioRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_OwnAudioRid>
+      <_OwnAudioRid Condition="'$(_OwnAudioRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_OwnAudioRid>
+      <_OwnAudioNativeDir>$(NuGetPackageRoot)ownaudiosharp/$(OwnAudioSharpVersion)/runtimes/$(_OwnAudioRid)/native/</_OwnAudioNativeDir>
+    </PropertyGroup>
+
+    <ItemGroup Condition="Exists('$(_OwnAudioNativeDir)')">
+      <_OwnAudioNative Include="$(_OwnAudioNativeDir)*" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(_OwnAudioNative)"
+          DestinationFolder="$(TargetDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(_OwnAudioNativeDir)')" />
+  </Target>
+
+</Project>

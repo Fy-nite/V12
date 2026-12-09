@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Components;
@@ -65,7 +65,7 @@ namespace ControllerDemo.Components
         private static InputService? Input() =>
             GameRoot.Instance?.Registry.Get<InputService>();
 
-        // ── Scene props ─────────────────────────────────────────────────────
+        // â”€â”€ Scene props â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         private void BuildProps()
         {
@@ -107,7 +107,7 @@ namespace ControllerDemo.Components
 
             var mesh = new BoxMesh { Size = new Vector3(size, size, size) };
             element.AddComponent(mesh);
-            element.AddComponent(new MeshRenderer { Mesh = mesh });
+            element.AddComponent(new MeshRendererComponent { Mesh = mesh });
             element.AddComponent(new MaterialComponent(
                 color.X, color.Y, color.Z, 1f, metallic: 0.05f, roughness: 0.55f));
 
@@ -130,7 +130,7 @@ namespace ControllerDemo.Components
                 _triggers.Add((element, homeY, material, onColor));
         }
 
-        // ── Input ───────────────────────────────────────────────────────────
+        // â”€â”€ Input â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         private void BindInput()
         {
@@ -186,7 +186,7 @@ namespace ControllerDemo.Components
             actions.AddButton(action, fallback);
         }
 
-        // ── Frame ───────────────────────────────────────────────────────────
+        // â”€â”€ Frame â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
         public override void Update(float deltaTime)
         {

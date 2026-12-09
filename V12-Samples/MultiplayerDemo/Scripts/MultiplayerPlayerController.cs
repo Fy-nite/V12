@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using V12.Basic.Player;
 using V12.Components;
 using V12.Components.Renderables;
@@ -547,7 +547,7 @@ public sealed class MultiplayerPlayerController : ComponentBase
             if (hand is null) continue;
 
             foreach (var component in hand.Components.ToArray())
-                if (component is MeshRenderer or MeshComponent)
+                if (component is MeshRendererComponent or MeshComponent)
                     hand.RemoveComponent(component);
         }
     }

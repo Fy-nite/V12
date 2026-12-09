@@ -2,10 +2,30 @@
 
 Godot 4 renderer and host for V12.
 
-- `NovaV2.Host` is the runnable project: it boots a `.v12pak`, a `--game`
-  project folder, or the built-in demo scene.
-- `NovaV2.Shared` is the runtime, renderer, input bridge, presentation host and
-  XR service.
+- `NovaV2.Host` is the runnable project and the host: it boots a `.v12pak`, a
+  `--game` project folder, or the built-in demo scene, and owns input, audio,
+  Paper UI, XR, hot reload and the runtime loop.
+- `NovaV2.Shared` is the Godot renderer backend and presentation host only:
+  the push `IRenderer`, `IPresentationHost`, texture loading. It references
+  `V12-Engine` and `V12-Rendering`, and nothing game-specific.
+
+Pak load failures are shown on screen as well as in the log: a text panel in
+flat mode, a world-space label in the headset. `F8` toggles it.
+
+## Renderer contract
+
+NovaV2 implements the push contract `V12.Rendering.IRenderer`
+(`Submit(RenderFrameLease)`, resource handles, `IRendererLifecycle`). There is no
+`"IRenderer"` registry key and no packet feed: the runtime composes a
+`V12.Runtime.FrameHost` as the root's `IRenderFramePipeline`, so
+`GameRoot.V12Tick` advances the simulation and the frame host captures a
+`FrameSnapshot`, produces a `RenderFrameLease` and submits it.
+
+The same hook is how the older TwoDog renderer stays usable: a host assigns a
+pipeline that applies `GameRoot.CaptureFrame()` to its own scene mirror, so it
+needs no second renderer contract. `IRendererStatus` (`GetFPS`, `GetAllInfo`,
+screen size, mouse lock) is the optional probe surface for whichever backend is
+connected; register it under `"IRendererStatus"` when a tool wants counters.
 
 ## Desktop
 
@@ -25,8 +45,9 @@ discarded: on Linux, ALSA can enumerate a `null` sink while the real card is
 still openable, and the startup warning lists the names if none can be
 resolved.
 
-For a packaged desktop game, rename the exported executable to the game name and
-put `<game>.v12pak` beside it. No arguments are needed.
+For a packaged desktop game, `vcsdk pack` writes `game.json` beside the pak; no
+arguments are needed. Renaming the executable is cosmetic, not what selects the
+game.
 
 ## Android
 
@@ -40,16 +61,23 @@ into the package (`res://`) and opened through Godot's `FileAccess`.
 1. In Godot, install the Android build template (`Project > Install Android
    Build Template`) and configure the Android SDK/JDK. .NET Android exports use
    the Gradle build path; the preset already enables it.
-2. Put the game pak in `NovaV2/NovaV2.Host/`, for example `MyGame.v12pak`. The
-   preset's `include_filter="*.v12pak"` packs it as a raw resource.
+2. Put the game pak and its `game.json` in `NovaV2/NovaV2.Host/`, or in
+   `NovaV2/NovaV2.Host/gamepaks/`, for example `MyGame.v12pak`. The preset's
+   `include_filter="*.v12pak,*.json"` packs them as raw resources.
 3. Set the Android preset's package name, export path and (for release) keystore,
    then export an APK or AAB.
 
 Discovery order, no command line required:
 
-1. `--pak res://MyGame.v12pak` (or a bare `--pak MyGame.v12pak`).
-2. `res://<executable-name>.v12pak`.
-3. The first `*.v12pak` at the package root, alphabetically.
+1. An explicit `--pak` (a real path, or a `res://` resource).
+2. A pushed dev build: `<user>/v12inbox/dev.v12pak`.
+3. `game.json`, beside the host or inside the package (root or `gamepaks/`).
+4. `<executable-name>.v12pak` for compatibility, then the first `*.v12pak` at
+   the package root, then in `gamepaks/`, alphabetically.
+
+Split paks are reached through `game.json` (`parts` + `partInfo`); a part file is
+never loaded on its own. Split builds inside an APK are not supported yet; ship
+one pak in the package.
 
 The archive is extracted once to `user://v12paks/<stem>_<hash>/` and reused on
 later launches. `V12_PAK_CACHE` overrides that location. Expect the pak's size

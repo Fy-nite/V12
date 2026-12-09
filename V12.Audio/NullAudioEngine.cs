@@ -6,7 +6,7 @@ namespace V12.Audio;
 /// Reference engine with no device and no sound. It validates the contract shape,
 /// records handles and is the headless/test implementation.
 /// </summary>
-public sealed class NullAudioEngine : IAudioEngine
+public sealed class NullAudioEngine : IAudioEngine, IAudioCaptureProvider
 {
     private readonly object _lock = new();
     private readonly AudioEngineOptions _options;
@@ -63,6 +63,17 @@ public sealed class NullAudioEngine : IAudioEngine
 
     public Task SetOutputDeviceAsync(string deviceName, CancellationToken cancellationToken = default)
         => Task.CompletedTask;
+
+    /// <summary>Hands out a silent capture stream so voice pipelines run headless.</summary>
+    public IAudioCapture OpenCapture(in AudioCaptureDesc desc)
+    {
+        ThrowIfDisposed();
+        int rate = desc.SampleRate > 0 ? desc.SampleRate : _options.SampleRate;
+        int channels = desc.Channels > 0 ? desc.Channels : 1;
+        var capture = new NullAudioCapture(rate, channels);
+        capture.Start();
+        return capture;
+    }
 
     public IAudioBus CreateBus(in AudioBusDesc desc)
     {

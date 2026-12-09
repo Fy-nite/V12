@@ -191,11 +191,9 @@ public sealed class GravityMathTests
         field.Add(new Vector3(100f, 0f, 0f), mu: 100f,
             surfaceRadius: 5f, sphereOfInfluence: 50f);
 
-        // Inside the planet's SOI: the planet pulls, plus the root's tidal
-        // difference. The root's uniform pull cancels the local frame's
-        // acceleration, which is what keeps a ship in a stable local orbit.
+        // Inside the planet's SOI: only the planet's own two-body pull acts.
         var inside = field.SampleAcceleration(new Vector3(120f, 0f, 0f));
-        Assert.InRange(inside.X, -0.2195f, -0.2193f);
+        Assert.InRange(inside.X, -0.2501f, -0.2499f);
 
         // Outside every authored frame: the root owns the point again.
         var outside = field.SampleAcceleration(new Vector3(200f, 0f, 0f));
@@ -212,15 +210,13 @@ public sealed class GravityMathTests
         field.Add(new Vector3(1100f, 0f, 0f), mu: 2_000f,
             surfaceRadius: 2f, sphereOfInfluence: 50f);
 
-        // Inside Earth and the Moon: the Moon's smaller frame wins, with the
-        // Earth and Sun contributing only their tidal differences.
+        // Inside Earth and the Moon: the Moon's smaller frame wins.
         var moon = field.SampleAcceleration(new Vector3(1120f, 0f, 0f));
-        Assert.InRange(moon.X, -3.4431f, -3.4427f);
+        Assert.InRange(moon.X, -5.001f, -4.999f);
 
-        // Inside Earth but outside the Moon: Earth owns the point, and the
-        // Sun's tidal term is the small positive remainder at this radius.
+        // Inside Earth but outside the Moon: Earth owns the point.
         var earth = field.SampleAcceleration(new Vector3(1350f, 0f, 0f));
-        Assert.InRange(earth.X, 0.0429f, 0.0433f);
+        Assert.InRange(earth.X, -0.4083f, -0.4081f);
 
         // Outside both: the root owns the point.
         var root = field.SampleAcceleration(new Vector3(1500f, 0f, 0f));

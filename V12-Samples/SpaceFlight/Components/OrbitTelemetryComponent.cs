@@ -44,11 +44,9 @@ public sealed class OrbitTelemetryComponent : ScriptableComponent
         var fieldAccel = fieldSystem?.Field.SampleAcceleration(body.Position)
                          ?? System.Numerics.Vector3.Zero;
         var localAccel = localBody.ToSource().AccelerationAt(body.Position);
+        var frameAccel = localBody.FrameAcceleration;
         var sumAccel = System.Numerics.Vector3.Zero;
-        var ancestorAccel = System.Numerics.Vector3.Zero;
         float fieldDistance = -1f;
-        float worstAncestor = 0f;
-        float worstSoi = 0f;
         if (fieldSystem != null)
         {
             foreach (var source in fieldSystem.Field.Sources)
@@ -56,19 +54,6 @@ public sealed class OrbitTelemetryComponent : ScriptableComponent
                 sumAccel += source.AccelerationAt(body.Position);
                 if (MathF.Abs(source.SphereOfInfluence - localBody.SphereOfInfluence) < 1f)
                     fieldDistance = (source.Position - body.Position).Length();
-
-                if (source.SphereOfInfluence > 0f
-                    && source.SphereOfInfluence <= localBody.SphereOfInfluence)
-                    continue;
-
-                var tidal = source.AccelerationAt(body.Position)
-                          - source.AccelerationAt(localBody.WorldPosition);
-                ancestorAccel += tidal;
-                if (tidal.Length() > worstAncestor)
-                {
-                    worstAncestor = tidal.Length();
-                    worstSoi = source.SphereOfInfluence;
-                }
             }
         }
 
@@ -81,7 +66,7 @@ public sealed class OrbitTelemetryComponent : ScriptableComponent
             $"apo={state.Apoapsis,7:F1} peri={state.Periapsis,7:F1} " +
             $"T={state.Period,6:F1}s g={fieldAccel.Length():F2} " +
             $"localg={localAccel.Length():F2} sum={sumAccel.Length():F2} " +
-            $"anc={ancestorAccel.Length():F2} wa={worstAncestor:F2}/{worstSoi:F0} " +
+            $"frame={frameAccel.Length():F2} " +
             $"fd={fieldDistance:F0} cr={position.Length():F0} " +
             $"gv=({fieldAccel.X:F2},{fieldAccel.Y:F2},{fieldAccel.Z:F2}) " +
             $"lgv=({localAccel.X:F2},{localAccel.Y:F2},{localAccel.Z:F2}) " +

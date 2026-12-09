@@ -32,6 +32,7 @@ x86/
 [Aa][Rr][Mm]/
 [Aa][Rr][Mm]64/
 bld/
+/build/
 [Bb]in/
 [Oo]bj/
 [Ll]og/
@@ -378,7 +379,8 @@ ASALocalRun/
 healthchecksdb
 
 working_docs
-
+android/
+*.apk
 # Backup folder for Package Reference Convert tool in Visual Studio 2017
 MigrationBackup/
 
@@ -425,6 +427,7 @@ aclocal.m4
 install-sh
 autom4te.cache/
 *.tar.gz
+*.tar
 tarballs/
 test-results/
 

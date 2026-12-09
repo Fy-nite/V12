@@ -141,6 +141,11 @@ public static class WriteTools
                     y = positionY ?? 0,
                     z = positionZ ?? 0,
                 },
+                // Send the complete TRS. A position-only JSON transform
+                // deserializes missing rotation/scale as zero, which makes a
+                // spawned mesh invisible and leaves a misleading journal entry.
+                rotation = new { x = 0, y = 0, z = 0, w = 1 },
+                scale = new { x = 1, y = 1, z = 1 },
             };
         }
 
@@ -246,11 +251,11 @@ public static class WriteTools
         if (commands.Count == 0)
             return "nothing to change: pass paused and/or timeScale";
 
-        return Wire.Pretty(await ProbeClient.Current.SendCommandsAsync(commands, cancellationToken));
+        return Wire.Receipts(await ProbeClient.Current.SendCommandsAsync(commands, cancellationToken));
     }
 
     private static async Task<string> Send(Dictionary<string, object?> command, CancellationToken cancellationToken)
-        => Wire.Pretty(await ProbeClient.Current.SendCommandAsync(command, cancellationToken));
+        => Wire.Receipts(await ProbeClient.Current.SendCommandAsync(command, cancellationToken));
 
     private static Dictionary<string, object?> Base(string op, long targetId, string? worldId)
     {

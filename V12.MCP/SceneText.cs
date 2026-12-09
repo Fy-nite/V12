@@ -86,8 +86,11 @@ internal static class SceneText
             worldNames.TryGetValue(worldId, out var worldName);
 
             builder.Append('#').Append(Wire.Long(element, "id")).Append(' ')
-                   .Append(Wire.String(element, "name") ?? "(unnamed)")
-                   .Append("  world=").Append(worldName ?? worldId)
+                   .Append(Wire.String(element, "name") ?? "(unnamed)");
+
+            AppendUid(builder, element);
+
+            builder.Append("  world=").Append(worldName ?? worldId)
                    .Append("  pos=").Append(Position(element))
                    .Append("  global=").Append(GlobalPosition(element));
 
@@ -116,6 +119,8 @@ internal static class SceneText
         if (!string.IsNullOrEmpty(name))
             builder.Append(' ').Append(name);
 
+        AppendUid(builder, element);
+
         int components = element.TryGetProperty("components", out var list) && list.ValueKind == JsonValueKind.Array
             ? list.GetArrayLength()
             : 0;
@@ -127,6 +132,13 @@ internal static class SceneText
             builder.Append(" [inactive]");
 
         builder.AppendLine();
+    }
+
+    private static void AppendUid(StringBuilder builder, JsonElement element)
+    {
+        string? uid = Wire.String(element, "uid");
+        if (!string.IsNullOrWhiteSpace(uid))
+            builder.Append("  uid=").Append(uid);
     }
 
     private static string Position(JsonElement element)

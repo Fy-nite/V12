@@ -212,6 +212,66 @@ public sealed class ClientSimulationTests
     }
 
     [Fact]
+    public void HostDoesNotEchoAClientOwnedPoseBackOntoTheWire()
+    {
+        using var harness = new Loopback();
+        harness.PumpUntil(() => harness.ClientWorld.Root.Count > 0, TimeSpan.FromSeconds(8));
+        Assert.True(harness.ClientPlayerId > 0, "host never reported a client player id");
+
+        var clientElement = Assert.Single(harness.ClientWorld.Root);
+        Assert.True(harness.HostLink.AssignSimulatingUser(harness.HostElement, harness.ClientPlayerId));
+        harness.PumpUntil(
+            () => harness.ClientSession.IsSimulatedLocally(clientElement),
+            TimeSpan.FromSeconds(5));
+
+        // Host-authored element updates carry no origin token; the relay of a
+        // client message keeps the sender's. The owner's pose may be relayed, but
+        // it must never come back as the host's own dirty state.
+        var hostAuthored = new List<ElementUpdateBatchDTO>();
+
+        void Capture(MessageDTO message)
+        {
+            if (message.MessageType != MessageType.WorldElementUpdate) return;
+            if (message.SenderToken != null) return;
+
+            var batch = AncientCompressor.Decompress<ElementUpdateBatchDTO>(message.Message);
+            if (batch != null)
+            {
+                lock (hostAuthored)
+                    hostAuthored.Add(batch);
+            }
+        }
+
+        harness.HostSession.Cables.OnMessageSending += Capture;
+        try
+        {
+            var target = new System.Numerics.Vector3(4f, 1f, -2f);
+            var trs = clientElement.LocalTransform;
+            trs.Position = target;
+            clientElement.LocalTransform = trs;
+
+            harness.PumpUntil(
+                () => (harness.HostElement.LocalTransform.Position - target).LengthSquared() < 1e-4f,
+                TimeSpan.FromSeconds(5));
+
+            // Give the host a few more ticks: an echo would be sent on the tick
+            // that applied the pose.
+            harness.PumpFor(TimeSpan.FromMilliseconds(100));
+
+            lock (hostAuthored)
+            {
+                Assert.DoesNotContain(
+                    hostAuthored,
+                    batch => batch.Elements.Any(update => update.Id == harness.HostElement.Id));
+            }
+        }
+        finally
+        {
+            harness.HostSession.Cables.OnMessageSending -= Capture;
+        }
+    }
+
+    [Fact]
     public void ClientOwnedPose_ReachesTheHostAndTheOtherClient()
     {
         int port = FreeUdpPort();

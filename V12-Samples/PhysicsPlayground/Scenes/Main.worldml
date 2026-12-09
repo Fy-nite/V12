@@ -34,15 +34,17 @@
 		The named Player element is the floor rig, because the XR host syncs its
 		origin from this transform. The capsule body is a separate root element so
 		its centre can sit at 0.9 without lifting the headset origin off the floor.
-		The sample controller runs before the motor so it can hand the motor the
-		moving-platform carry velocity for the same tick.
+		PlayerViewRigComponent follows the body and carries the camera/XR origin.
+		The sample controller runs before the rig (which lives on PlayerBody, later
+		in this file) so it can hand it the moving-platform carry velocity for the
+		same tick.
 	-->
 	<Element name="Player">
 		<LocalTransform>
 			<Position>0,0,8</Position>
 		</LocalTransform>
 		<Component type="PhysicsPlaygroundController" />
-		<Component type="PlayerMotorComponent" MoveSpeed="4.2" SprintMultiplier="1.55" JumpSpeed="5.2" EyeHeight="1.6" BodyCenterHeight="0.9" BodyElementName="PlayerBody" Attack="0.22" Decay="0.18" Sustain="0.75" Release="0.28" />
+		<Component type="PlayerViewRigComponent" EyeHeight="1.6" FloorOffset="0.9" BodyElementName="PlayerBody" />
 		<Component type="GrabberComponent" Reach="4.5" XrReach="3" HoldDistance="2.2" RequireGrabbable="True" />
 
 		<Element name="DesktopCamera">
@@ -80,17 +82,18 @@
 			<Position>0,0.9,8</Position>
 		</LocalTransform>
 		<Component type="RigidBodyComponent" Mass="1" GravityScale="1" LinearDamping="0" AngularDamping="0" CanSleep="False" />
-		<Component type="LocomotionComponent" MoveSpeed="4.2" JumpStrength="5.2" Gravity="18" Acceleration="38" CanJump="True" UseExternalVelocity="True" />
+		<Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" MoveSpeed="4.2" JumpSpeed="5.2" LookSpeed="2.4" MouseSensitivity="0.0045" />
 		<Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
-		<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" LockRotation="True" />
+		<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" LockRotation="True" GroundProbeDistance="1" />
 		<Component type="MeshComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
 		<Component type="MeshRenderer" MeshTargetName="Mesh" />
 		<Component type="MaterialComponent" R="0.18" G="0.19" B="0.18" A="1" Roughness="0.88" />
 	</Element>
 
-	<!-- Bottom-left readout. Square, translucent, one accent. -->
+	<!-- Bottom-left readout. Square, translucent, one accent. Non-interactive so
+	     gameplay clicks (mouse capture, grab) pass straight through the HUD. -->
 	<Element name="Hud">
-		<Component type="CanvasComponent" ScreenSpace="true" AnchorX="0" AnchorY="0" Priority="10" />
+		<Component type="CanvasComponent" ScreenSpace="true" AnchorX="0" AnchorY="0" Priority="10" Interactive="false" />
 		<Element name="HudCard">
 			<Component type="RectComponent" Width="390" Height="202" BackgroundColor="#080605e6" CornerRadius="0" />
 			<Element name="HudLayout">
@@ -101,7 +104,7 @@
 					<Component type="UIStyleComponent" Flat="true" StyleHint="title" />
 				</Element>
 				<Element name="HudHint">
-					<Component type="LabelComponent" Text="WASD move  -  Right mouse look" />
+					<Component type="LabelComponent" Text="WASD move  -  Right click to capture  -  Esc releases" />
 					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
 				</Element>
 				<Element name="HudHint2">

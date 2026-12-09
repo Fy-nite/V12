@@ -17,12 +17,25 @@ public sealed class ThrustPlumeComponent : ScriptableComponent
     public float OffScale { get; set; } = 0.001f;
     public float OnScale { get; set; } = 1f;
 
+    /// <summary>Throttle, 0..1. Space and a fully pressed trigger both read 1;
+    /// a half-pressed trigger draws half the cone so the visual matches the
+    /// impulse it is applying.</summary>
+    public float Level
+    {
+        get => _level;
+        set => _level = Math.Clamp(value, 0f, 1f);
+    }
+
+    private float _level = 1f;
+
     public override void Update(float deltaTime)
     {
         if (Owner == null)
             return;
 
-        float scale = Thrusting ? OnScale : OffScale;
+        float scale = Thrusting
+            ? OffScale + (OnScale - OffScale) * _level
+            : OffScale;
         var transform = Owner.LocalTransform;
         if (MathF.Abs(transform.Scale.X - scale) < 1e-4f)
             return;

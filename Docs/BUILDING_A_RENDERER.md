@@ -1,11 +1,14 @@
 # Building a Renderer
 
-> **Current contract:** new renderers should target `V12.Rendering.IRenderer`
-> (`Submit(RenderFrameLease)`, resource handles, `IRendererLifecycle`). That is
-> what `vcsdk new renderer` scaffolds, and NovaV2 is the reference
-> implementation. This guide describes the legacy packet-based
-> `V12.Core.Interfaces.Renderer.IRenderer` that MonoGame and Rockstar still use;
-> it is kept for those backends until they are ported.
+> **Current contract:** new renderers target `V12.Rendering.IRenderer`
+> (`Submit(RenderFrameLease)`, resource handles, `IRendererLifecycle`). The
+> engine loop is host-fed: `GameRoot.V12Tick` advances the simulation and calls
+> the `V12.Core.Rendering.IRenderFramePipeline` the host assigned. NovaV2 is the
+> reference pipeline and `vcsdk new renderer` scaffolds the contract.
+>
+> This guide describes the older **packet path** that MonoGame and Rockstar
+> still drive from their own host loop via `GameRoot.BuildRenderPacket()`. It is
+> kept for those backends; do not start new work here.
 
 A V12 renderer turns engine packets into backend objects. It does not own the world, does not decide placement, and does not read components from the render thread.
 
@@ -34,29 +37,44 @@ Use `long` ids. `ElementId` and `ViewportId` are the only identity a renderer ne
 
 ## Registration
 
-A host creates the engine, then registers the renderer before `root.Initialize()` finishes:
+The engine no longer resolves a renderer. A host creates the engine, builds a
+frame pipeline around its renderer, and assigns it:
 
 ```csharp
 var root = new GameRoot();
 var renderer = new MyRenderer();
+var producer = new RenderFrameProducer(renderer, width, height);
 
-root.Registry.Register("IRenderer", renderer);
-root.Registry.Register("IUIRenderer", renderer);          // optional
-root.Registry.Register("IViewportRegistry", renderer);    // required, needed for editor/tools
+root.RenderPipeline = new MyHostPipeline(producer, renderer); // called by V12Tick
+root.Registry.Register("IViewportRegistry", renderer);        // required for tools
 ```
 
-If the renderer also hosts the UI, either implement `IUIRenderer` or register the Paper renderer:
+There is no `"IRenderer"` registry key. A backend that can answer probe questions
+(`GetFPS`, `GetAllInfo`, screen size, mouse lock) may also implement
+`IRendererStatus` and be registered under `"IRendererStatus"` for inspectors.
+
+A packet-based host keeps its own loop and asks for a packet explicitly:
 
 ```csharp
-V12.Paper.PaperRegistration.Register(root);
+root.V12Tick(deltaTime);
+if (root.ConsumeRenderDirty())
+{
+    renderer.QueueItems(root.BuildRenderPacket());
+    renderer.step();
+}
 ```
 
-Registration is explicit. The engine does not choose a UI stack for the host.
-
-## What to implement
+If the host also draws UI, capture it and hand it to its UI backend:
 
 ```csharp
-public sealed class MyRenderer : IRenderer, IUIRenderer, IViewportRegistry
+renderer.ApplyUI(root.CaptureUI());
+```
+
+
+## What to implement (legacy packet backend)
+
+```csharp
+public sealed class MyRenderer : IRendererStatus, IViewportRegistry
 {
     public int GetFPS() => 60;
 
@@ -143,7 +161,10 @@ implement. UI arrives as ordinary draw items:
 - `RenderFrameProducer.ScreenUiTargetPolicy` lets a host ask for the UI in an
   engine-owned target instead (`UiTargetPolicy.OwnTarget`);
 - pointer, wheel, key and text input arrive through `InputService` like any
-  other input; layout, hit-testing and focus stay in the engine.
+  other input; layout, hit-testing and focus stay in the engine;
+- `RenderTargetDesc.UpdatePolicy` defaults to `OnSubmit`: render the target
+  when the host submits a frame, not on every engine tick. `Continuous` is the
+  opt-out for targets that must update independently.
 
 World-space UI is even simpler: it arrives as ordinary scene meshes
 (`ViewId = 0`, the canvas's world id, scene layer, placed by `DrawItem.World`).
@@ -159,11 +180,11 @@ Draw the view, draw the meshes, present the named surface, and stop there. Do
 not special-case fonts, rounded corners, clipping, canvas placement or widget
 state.
 
-The legacy packet contract (`V12.Core.Interfaces.Renderer.IRenderer`) still has
-the old shape: `IUIRenderer.ApplyUI(UIFrame)` plus a backend-specific
-`PaperFrame` renderer (`MonogamePaperFrameRenderer`, `RaylibPaperFrameRenderer`).
-That path is being retired as those backends port to `V12.Rendering.IRenderer`;
-do not grow it.
+The older packet path still exists for hosts that want it: `IUIRenderer.ApplyUI`
+plus a backend-specific `PaperFrame` renderer (`MonogamePaperUIRenderer`,
+`RaylibUIRenderer`). The engine no longer drives it; the host calls
+`GameRoot.CaptureUI()` and hands the frame over itself. New backends consume UI
+as draw items through the producer instead.
 
 ## Editor interaction
 
@@ -192,7 +213,8 @@ Treat packets and snapshots as immutable after capture. Do not touch backend obj
 
 ## Checklist
 
-- [ ] Renderer registers `"IRenderer"` before the runtime starts.
+- [ ] The host assigns an `IRenderFramePipeline`; the renderer is never
+      registered under a registry key.
 - [ ] `ApplySnapshot` / `QueueItems` never walk the world tree.
 - [ ] No `V12.Components.*` import in the renderer project.
 - [ ] No `GetComponent<T>()` or `WorldTransform` reads.

@@ -30,7 +30,9 @@ unsupported. Tier 3 is optional and advertised through capabilities.
 | Path | Interface | Status |
 |---|---|---|
 | Frame contract | `V12.Rendering.IRenderer` (`Submit(RenderFrameLease)`, resource handles, `IRendererLifecycle`) | Required for new renderers |
-| Legacy packet contract | `V12.Core.Interfaces.Renderer.IRenderer` (`RenderPacket`, `FrameSnapshot`, `UIFrame`) | Kept for MonoGame and Rockstar only; do not start new work here |
+| Engine loop | `V12.Core.Rendering.IRenderFramePipeline` | Host assigns a `FrameHost` (or another pipeline) to `GameRoot.RenderPipeline`; `V12Tick` calls `Render(deltaTime)` after simulation |
+| Probe surface | `V12.Core.Interfaces.IRendererStatus` (`GetFPS`, `GetAllInfo`, screen size, mouse lock) | Optional; never part of the frame contract |
+| Packet feed | `RenderPacket` / `FrameSnapshot` / `UIFrame` | Host-driven only: `GameRoot.BuildRenderPacket()` / `CaptureFrame()` / `CaptureUI()` |
 
 - Reference implementation: `NovaV2/NovaV2.Shared/NovaV2Renderer.cs`.
 - Headless reference and test double: `V12.Rendering.NullRenderer`.
@@ -51,10 +53,10 @@ unsupported. Tier 3 is optional and advertised through capabilities.
       `V12.Editor`, `V12.Basic`, `V12.Physics` or `V12.Gravity`.
 - [ ] The only engine types it touches, if any, are the viewport seam
       (`V12.Core.Rendering.IViewportRegistry` and `ViewportInfo`).
-- [ ] The renderer does not register itself under the registry key
-      `"IRenderer"`. That key selects `GameRoot`'s legacy packet path and casts
-      to the legacy interface. A frame-contract renderer is passed directly
-      into `RenderFrameProducer`.
+- [ ] The renderer does not register itself under any registry key. The host
+      passes it to `FrameHost`/`RenderFrameProducer`; the host owns the
+      `IRenderFramePipeline` assigned to `GameRoot.RenderPipeline`. There is no
+      legacy interface to cast to.
 - [ ] No `GetComponent<T>()`, no `IWorldElement`, no `World`, no `GameRoot`
       inside the renderer assembly.
 
@@ -441,7 +443,9 @@ if (presentTarget is { } present)
 
 Copy this into the PR description and tick it honestly.
 
-- [ ] Targets `V12.Rendering.IRenderer`, not the legacy packet interface.
+- [ ] Targets `V12.Rendering.IRenderer` and is driven by a host-side
+      `IRenderFramePipeline`; it does not implement a packet renderer and does
+      not take `GameRoot`/`World` in the renderer library.
 - [ ] Implements `IRendererLifecycle`.
 - [ ] Validates handles by kind, epoch, id and generation.
 - [ ] Rejects stale, unknown and cross-epoch handles with

@@ -46,6 +46,67 @@ public sealed class PaperUiDrawTests
         Assert.Single(second.Items);
     }
 
+    [Fact]
+    public void AppendMemoizesUnchangedPaperFrameAcrossFrames()
+    {
+        RegisterShader();
+
+        using var renderer = new NullRenderer();
+        var cache = new RendererResourceCache(renderer);
+        var builder = new PaperUiDrawBuilder(cache);
+        var pool = new RenderFramePool(8);
+
+        var mesh = new PaperMesh
+        {
+            Positions = new[] { new Vector2(0f, 0f), new Vector2(10f, 0f), new Vector2(10f, 10f) },
+            Indices = new uint[] { 0, 1, 2 },
+            Color = Vector4.One,
+            Brush = new UiBrush { Color1 = Vector4.One },
+        };
+        var frame = new PaperFrame
+        {
+            Width = 100,
+            Height = 100,
+            ShapeShaderUri = ShaderUri,
+            TextShaderUri = ShaderUri,
+        };
+        frame.Meshes.Add(mesh);
+        var context = new UiFrameContext(default, frame, 100, 100);
+
+        // First append builds the mesh/material.
+        cache.BeginFrame();
+        var first = pool.Rent();
+        builder.Append(context, target: null, first);
+        Assert.Single(first.Items);
+        var handle = first.Items[0].Mesh;
+
+        // Mutating the same PaperFrame instance in place must NOT rebuild:
+        // Paper publishes a fresh instance per layout, so identity means
+        // "same UI" and the memo reuses the handles, touching them so the
+        // cache does not retire them across frame boundaries.
+        mesh.Positions = new[] { new Vector2(0f, 0f), new Vector2(20f, 0f), new Vector2(20f, 20f) };
+
+        for (int i = 0; i < 3; i++)
+        {
+            cache.BeginFrame();
+            var again = pool.Rent();
+            builder.Append(context, target: null, again);
+            Assert.Single(again.Items);
+            Assert.Equal(handle, again.Items[0].Mesh);
+            Assert.True(cache.IsMeshValid(handle));
+        }
+        Assert.Equal(1, cache.MeshCount);
+
+        // A fresh PaperFrame instance (what the next layout produces) is a
+        // memo miss and goes through the hash caches again; identical
+        // geometry still resolves to the same handle there.
+        cache.BeginFrame();
+        var fresh = pool.Rent();
+        builder.Append(QuadFrame(), target: null, fresh);
+        Assert.Equal(handle, fresh.Items[0].Mesh);
+        Assert.Equal(1, cache.MeshCount);
+    }
+
     private static void RegisterShader()
     {
         ShaderAssetRegistry.Instance.Register(ShaderUri, new ShaderProgram(

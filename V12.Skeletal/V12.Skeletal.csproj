@@ -12,9 +12,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Import and the default runtime backend. The abstraction does not expose
-         either type, so another backend can replace them. -->
-    <PackageReference Include="Prowl.Clay" Version="3.9.3" />
+    <!-- Runtime animation backend. Model import lives in the engine
+         (Assimp); this module only animates the imported data. -->
     <PackageReference Include="Prowl.Motion" Version="3.9.3" />
     <ProjectReference Include="$(V12EngineProject)" />
   </ItemGroup>

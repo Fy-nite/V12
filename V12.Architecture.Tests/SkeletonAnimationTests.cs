@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using V12.Components.Renderables;
 using V12.Skeletal;
-using V12.Skeletal.Import;
 using Xunit;
 
 namespace V12.Architecture.Tests;
@@ -58,13 +58,13 @@ public sealed class SkeletonAnimationTests
     /// when <c>V12_SKINNED_MODEL</c> points at a .glb/.gltf/.fbx.
     /// </summary>
     [Fact]
-    public void ClayImport_ReadsSkeletonClipsAndParts_WhenFixtureProvided()
+    public void AssimpImport_ReadsSkeletonClipsAndParts_WhenFixtureProvided()
     {
         string? path = Environment.GetEnvironmentVariable("V12_SKINNED_MODEL");
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return;
 
-        SkeletonAsset? asset = new ClaySkeletalImporter().Import(path, sampleRate: 30f);
+        SkeletonAsset? asset = ModelLoader.Load(path).Skeleton;
 
         Assert.NotNull(asset);
         Assert.True(asset!.BoneCount > 1);

@@ -14,7 +14,7 @@ Commands are PowerShell; the flags are the same on macOS and Linux.
 1. Point Godot at the Android SDK/JDK and install the Android build template.
 2. Build the pak: `vcsdk pack <game> --no-renderer -o <game>\build\MyGame.v12pak`.
 3. Copy `MyGame.v12pak` and the `game.json` written beside it to
-   `NovaV2/NovaV2.Host/`.
+   `NovaV2/NovaV2.Host/` (or `NovaV2/NovaV2.Host/gamepaks/`).
 4. Set the Android preset's package id and (for release) keystore.
 5. Export: `godot --headless --path NovaV2/NovaV2.Host --export-release "Android" build\MyGame.apk`.
 6. Install: `adb install -r build\MyGame.apk`, then `adb logcat -s godot:V`.
@@ -75,15 +75,16 @@ vcsdk pack D:\git\MyGame --no-renderer -o D:\git\MyGame\build\MyGame.v12pak
 
 ## 3. Put the pak in `res://`
 
-Copy the pak into the Godot project root:
+Copy the pak into the Godot project root, or into the `gamepaks` folder:
 
 ```
 NovaV2/NovaV2.Host/MyGame.v12pak
+NovaV2/NovaV2.Host/gamepaks/MyGame.v12pak
 ```
 
 The Android preset already has `include_filter="*.v12pak,*.json"`, which packs
-raw `.v12pak` files and the launch descriptor. Keep them at the project root;
-folders whose name starts with `_` are excluded by Godot's Gradle export.
+raw `.v12pak` files and the launch descriptor in either place. Folders whose
+name starts with `_` are excluded by Godot's Gradle export.
 
 Pak selection belongs to `V12.Host`, not the renderer. NovaV2 asks
 `V12PakResolver` first, which checks:
@@ -98,10 +99,12 @@ Inside an APK `System.IO` cannot see content, so the shell then falls back to th
 Godot resources:
 
 5. `--pak res://MyGame.v12pak` (or a bare `--pak MyGame.v12pak`).
-6. `res://<executable-name>.v12pak`.
-7. The first `*.v12pak` at the package root, alphabetically.
+6. `res://game.json`, then `res://gamepaks/game.json`.
+7. `res://<executable-name>.v12pak`.
+8. The first `*.v12pak` at the package root, then the first one in
+   `res://gamepaks`, alphabetically.
 
-So a single pak at the root needs no command line.
+So a single pak at the root (or in `gamepaks/`) needs no command line.
 
 ## 4. Configure the Android preset
 
@@ -178,7 +181,7 @@ New-Item -ItemType Directory -Force D:\git\V12-Monorepo\build | Out-Null
 ### What the export includes
 
 - The Godot project, NovaV2 assemblies and the V12 engine packages.
-- Every raw `*.v12pak` at `res://`, including the game pak.
+- Every raw `*.v12pak` under `res://`, including the game pak in `gamepaks/`.
 
 The pak keeps its file name; discovery handles it. The APK's package id comes
 from the preset.
@@ -213,6 +216,43 @@ Filter by pid if the log is noisy:
 $gamePid = (adb shell pidof com.finite.mygame).Trim()
 adb logcat --pid=$gamePid
 ```
+
+Pak load failures are also drawn in the headset, so a missing DLL is visible
+without logcat. `F8` toggles the panel and it auto-hides after 30 seconds.
+
+### Performance
+
+A debug export is for debugging, not for performance testing. It ships the
+Debug C# assemblies and runs with the debug runtime, which is much slower than
+a release export. Use `--export-release` when you want to judge frame rate.
+
+To get numbers, add `--fps-log` to the preset's `command_line/extra_args` (or
+set `V12_FPS_LOG=1` on desktop). Every two seconds the log prints average/max
+CPU time, wall frame time and managed allocation per frame:
+
+```
+[FPS] cpu avg 0.8 ms (max 3.9)  wall avg 6.9 ms (max 6.9)  alloc 87.5 KB/frame
+```
+
+On mobile XR, NovaV2 enables fixed foveated rendering (level 3, dynamic) when
+it starts OpenXR. If the runtime does not support it, the log says so and the
+session continues. If a release build is still slow, the next suspects are
+shadows (`ShadowDistance`), the fixed physics rate
+(`physics/common/physics_ticks_per_second`, 120 Hz by default), and scene draw
+count; use `--fps-log` to separate CPU from GPU cost before changing them.
+
+### Input and orientation
+
+The Android host uses sensor landscape, so a phone held in either landscape
+direction, including a clamp-style USB controller, stays upright.
+
+A USB or Bluetooth gamepad is forwarded as raw pad events. `DesktopInputSource`
+uses the left stick to move, the right stick to look, A to jump, the left
+shoulder to sprint, X or the right trigger to grab, and Y to interact. Sticks
+and triggers have deadzones so resting hardware does not drift or hold a grab.
+The host logs a connected pad once as
+`[NovaV2.Input] Joypad <n>: <name>`; `--input-debug` logs every button edge and
+axis change.
 
 ## 7. Storage and cache
 
@@ -270,9 +310,10 @@ enter VR later.
 | `Pak not found: ...` | Bad `--pak` value or name mismatch | Use `--pak res://MyGame.v12pak` via `command_line/extra_args` while debugging. |
 | Missing native symbol / `DllNotFoundException` | Native library was only in the pak | Put it in the APK (section 8). |
 | Pak extracts on every launch | `user://` was cleared, or the pak changed | Expected after an app update; otherwise check for `cache hit` in the log. |
-| Quest build stays flat | XR mode is Regular, or the game never requested XR | Set `xr_features/xr_mode=1` and start XR from the manifest or code. |
+| Quest build stays flat | XR mode is Regular, the pak was not found (so its `"Xr": true` was never read), or the game never requested XR | Set `xr_features/xr_mode=1`, put the pak at the project root or in `gamepaks/`, and start XR from the manifest or code. |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | Existing install signed with a different key | Uninstall the old package first. |
 | `INSTALL_FAILED_NO_MATCHING_ABIS` | Device ABI not in the APK | Enable `arm64-v8a` (or the emulator ABI) and re-export. |
+| MCP probe never listens | No `--mcp*` switch, `permissions/internet=false`, or a release export (which carries no probe) | Add `--mcp-port=7420` to `command_line/extra_args`, set `permissions/internet=true`, and use a debug export (section 13). |
 
 ## 11. Testing the embedded path without a device
 
@@ -326,7 +367,64 @@ least one connected device, and a real package id (Godot's generated
 `com.example.$genname` is rejected, so pass `--package`). A reload failure never
 fails the build; the watch loop keeps packing.
 
-## 13. Not covered yet
+## 13. MCP probe on a device
+
+`V12.MCP.Probe` is the in-game half of V12 MCP. Running it inside the Android
+app is what lets a desktop MCP client inspect a build over `adb forward`.
+
+NovaV2 embeds it, because there is no `modules/` folder beside the executable in
+an APK:
+
+- `Debug` and `ExportDebug` reference `V12.MCP.Probe` and start it from the CLR.
+- `ExportRelease` leaves the reference and the code out, so a shipped APK
+  carries no probe.
+- A probe switch is still the opt-in. Nothing listens without `--mcp` or one of
+  the `--mcp-*` switches (`Docs/MCP.md`).
+
+Two preset settings are easy to miss:
+
+| Setting | Value | Why |
+|---|---|---|
+| `permissions/internet` | `true` | Android needs `INTERNET` to create any socket, including a loopback listener |
+| `command_line/extra_args` | `--mcp-port=7420 --mcp-token=<token>` | a fixed port for `adb forward`, and a token the desktop client can actually know |
+
+The handshake file is written into app-private storage, so discovery from the
+PC cannot work. Pass a token explicitly, appended to whatever `--xr-mode` value
+the preset already uses:
+
+```ini
+permissions/internet=true
+command_line/extra_args="--mcp-port=7420 --mcp-token=devtoken"
+```
+
+Export the debug APK as usual, install, then forward the port:
+
+```powershell
+adb forward tcp:7420 tcp:7420
+```
+
+Point the client at the forwarded port with the same token:
+
+```jsonc
+"environment": {
+  "V12_MCP_URL": "http://127.0.0.1:7420",
+  "V12_MCP_TOKEN": "devtoken"
+}
+```
+
+`adb forward` keeps the probe on the device's loopback, so there is no TLS and no
+certificate pinning. For a wireless headset, run `adb connect <ip>:5555` first
+instead of exposing the port with `--mcp-bind`.
+
+`--mcp-token` is visible in the process list, so use a debug device and a
+throwaway value. The forward survives an app relaunch, which is what
+`vcsdk serve --reload` does between builds (section 12).
+
+A release export has no probe at all. If you want one in a release build for
+performance work, build the host with `V12EmbedMcpProbe=true` (as an MSBuild
+property or an environment variable before launching Godot).
+
+## 14. Not covered yet
 
 - `vcsdk` does not build Android host distributions; it produces the pak and a
   desktop host.

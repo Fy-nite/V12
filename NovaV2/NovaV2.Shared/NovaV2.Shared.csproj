@@ -11,13 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="$(V12RenderingProject)" />
     <ProjectReference Include="$(V12EngineProject)" />
-    <ProjectReference Include="$(V12SkeletalProject)" />
-    <ProjectReference Include="$(V12AudioOwnAudioProject)" />
-    <ProjectReference Include="$(V12BasicProject)" />
-    <ProjectReference Include="$(V12BindingsProject)" />
-    <ProjectReference Include="$(V12PaperProject)" />
-    <ProjectReference Include="$(V12PakProject)" />
-    <ProjectReference Include="$(V12VoxelProject)" />
   </ItemGroup>
 
 </Project>

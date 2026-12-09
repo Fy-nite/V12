@@ -121,6 +121,10 @@ A host opts in by calling `V12.Paper.PaperRegistration.Register(root)`. Do not m
 Read `RendererContract.md` before touching `Nova` or `V12.Monogame`.
 
 - Consume `FrameSnapshot`, `RenderPacket`, `UIFrame`, and `ViewportInfo`.
+- New backends implement `V12.Rendering.IRenderer` and are driven by the
+  host-assigned `IRenderFramePipeline`; the engine resolves no renderer.
+- A packet-based host calls `GameRoot.BuildRenderPacket()` / `CaptureUI()`
+  itself after `V12Tick`; the engine no longer builds that feed.
 - Never walk the world tree from the render thread.
 - Never read or write live components from the renderer.
 - Use `SceneQuery` for picking, not mesh readback.
@@ -148,7 +152,103 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-v12-deps.ps1 -Re
 ```
 
 `vcsdk sync --dev` updates the NuGet feed; it does not refresh an installed
-renderer slot.
+renderer slot. To rebuild slots too, pass `--build-renderer <id>` (repeatable
+or comma-separated; bare builds every known renderer) with `--rid <rid>`
+(comma-separated or repeated; default host RID):
+
+```powershell
+vcsdk sync --build-renderer novav2 --rid win-x64,linux-x64,linux-arm64
+```
+
+This builds after the pack phase from the same synced source and version:
+dotnet single-file publishes for MonoGame/Rockstar, and a Godot headless
+export for NovaV2 using the preset matching each RID in
+`NovaV2.Host/export_presets.cfg` (found via `--godot`, `$GODOT`, or PATH),
+followed by the missing-assemblies fill and verification. NovaV2 RIDs
+without a preset (today anything macOS) fail before packing with the
+available RIDs listed. `vcsdk sync --list --build-renderer <id> --rid <rid>`
+prints the plan without building.
+
+## Large UI and frame hitches
+
+UI mesh generation runs on the tick/presentation thread (`FrameHost.Render` ->
+producer `TryBuild` -> `PaperUiDrawBuilder.Append`), so a large UI used to hitch
+every frame the scene was dirty: `Append` re-hashed all UI meshes per submitted
+frame, and any render-affecting change marks the UI dirty. `Append` now memoizes
+the last `PaperFrame` by identity (Paper allocates a fresh frame per layout), so
+an unchanged UI costs a cached re-append. For UI that changes constantly at high
+cost, set `FrameHostOptions.UiRebuildMinIntervalSeconds` (e.g. 0.1) to coalesce
+re-layouts; the simulation keeps ticking at full rate and the UI catches up at
+that cadence (`ForceFrame` bypasses). Hosts that want a loading screen during
+the first heavy layout can gate their overlay on `FrameHost.IsUiReady` (flips
+once a frame with non-empty screen UI has been submitted). The
+`Runtime.FrameHost.CaptureUi` / `Runtime.FrameHost.Build` Tracy zones split
+layout cost from mesh-building cost when measuring a specific project.
+
+## Profiling
+
+The engine is instrumented with Tracy through
+`V12.Core.Diagnostics.V12Profiler`. Every member is a no-op unless the build
+defines `TRACY`. The root `Directory.Build.props` turns the `V12Tracy`
+property into that define for every chained project, so the supported opt-ins
+are:
+
+```powershell
+# Everything sync packs (and any renderers it builds) gets Tracy zones:
+vcsdk sync --tracy
+
+# A single local build:
+dotnet build V12.Basic/V12.Basic.csproj -p:V12Tracy=true
+
+# A Godot editor/export build (Godot builds the C# project itself):
+$env:V12Tracy = "true"
+```
+
+`vcsdk sync --property <name=value>` passes arbitrary MSBuild properties
+through the same pack/publish pipeline (and to Godot's C# build through the
+environment). `tools/pack-purr.ps1` packs with `-p:V12Tracy=true` as well.
+Below-engine packages that cannot reference the engine profiler (`V12.Audio`,
+`V12.Voice`) carry a small internal `V12Trace` shim with the same semantics;
+Tracy-CSharp is a conditional (`V12Tracy=true`) package reference there, so
+non-Tracy builds pay nothing.
+
+Connect the Tracy viewer, then look inside `GameRoot.FixedUpdate`: physics runs
+on the fixed tick through the registered `PhysicsLocomotionSystem`, not in
+`V12Tick` directly. The simulation reports under one `Physics.*` band
+(`V12Profiler.Colors.Physics`):
+
+| Zone | Covers |
+|---|---|
+| `Physics.Locomotion.Update` | the physics service: step plus the per-world pose sync |
+| `Physics.Locomotion.Step` | the backend step |
+| `Physics.Step` | the Bepu step, with a substep count |
+| `Physics.Substep.*` | gravity snapshot, damping/rotation locks, `Simulation.Timestep` |
+| `Physics.Step.UpdateGrounded` / `.UpdateTriggers` | ground probes and trigger pairs |
+| `Physics.CreateBody` / `.CreateShape` / `.DestroyBody` | body and shape lifetime |
+| `Physics.Raycast` | backend raycasts (grabber and gameplay) |
+| `Physics.PlayerRig.*` | input sample, body-step read/apply, motion mode |
+| `Physics.Grabber.*` | aim raycast and held-body servo |
+| `Physics.PlayerViewRig.*` | post-step camera and XR-origin follow |
+
+Plots: `Physics Bodies`, `Physics Statics`, `Physics Triggers`, `Physics
+Substeps`, `Physics Trigger Pairs`, `Physics Ground Probes`, `Physics Mesh
+Triangles`.
+
+The other packages read as their own bands: `Vehicle.Step`,
+`Voxel.Chunk.Build` (with `Voxel Vertices` / `Voxel Triangles` plots) and
+`Voxel.Brush.Apply`, `Gravity.Orbital.*`, `Skeletal.Pose.Compose` /
+`Skeletal.Ik.*`, `Pak.Load` / `Pak.Build`, `Host.Start`, `Paper.*`,
+`Runtime.FrameHost.*` (`CaptureUi` / `CaptureFrame` / `Build` / `Submit`),
+`Basic.<System>.Update`, `Editor.*`, `NovaV2.*` / `Rockstar.*` submits, and
+the below-engine `Voice.*` / `Audio.EffectChain.Process` shim zones.
+`GravityField.SampleAcceleration` stays unzoned on purpose: it is a per-body
+call and the physics gravity snapshot zone already times that loop.
+
+Add a zone with
+`using var _zone = V12Profiler.BeginZone("Name", V12Profiler.Colors.Physics);`.
+Source locations are cached per call site, so a zone on a per-frame path
+allocates nothing after its first call. Do not wrap a per-body loop body in its
+own zone; time the loop once and add a plot for the count instead.
 
 ## Testing
 

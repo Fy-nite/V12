@@ -82,6 +82,27 @@ public sealed class SceneIntrospectionTests
     }
 
     [Fact]
+    public void Uid_IsOptional_AndOnlyPresentWhenPinned()
+    {
+        var (root, world) = NewRoot();
+
+        var plain = new Element("Sun");
+        var pinned = new Element("Player") { Uid = Guid.NewGuid() };
+        world.AddElement(plain);
+        world.AddElement(pinned);
+
+        var snapshot = root.Introspection.CaptureSnapshot();
+        var plainSnapshot = snapshot.Elements.Single(e => e.Id == plain.Id);
+        var pinnedSnapshot = snapshot.Elements.Single(e => e.Id == pinned.Id);
+
+        // Uid is an optional authored identity, not an engine-assigned id.
+        // Runtime elements (Sun, Fill, player rig parts, HUD status, work light)
+        // are addressed by Id and intentionally leave Uid empty.
+        Assert.Equal(Guid.Empty, plainSnapshot.Uid);
+        Assert.Equal(pinned.Uid, pinnedSnapshot.Uid);
+    }
+
+    [Fact]
     public void SetTransform_AppliesOnDrain_AndReportsThePreviousPose()
     {
         var (root, world) = NewRoot();
@@ -100,6 +121,79 @@ public sealed class SceneIntrospectionTests
         Assert.Equal(new Vector3(1, 2, 3), element.LocalTransform.Position);
         Assert.NotNull(receipt.PreviousTransform);
         Assert.Equal(Vector3.Zero, receipt.PreviousTransform!.Value.Position);
+    }
+
+    [Fact]
+    public void RequestFixedSteps_AdvancesWhilePaused_OnTheNextUpdate()
+    {
+        var (root, _) = NewRoot();
+        root.SimulationPaused = true;
+        long before = root.SimulationTick;
+        double timeBefore = root.SimulationTime;
+
+        root.RequestFixedSteps(10);
+        root.Update(0f);
+
+        Assert.Equal(before + 10, root.SimulationTick);
+        Assert.Equal(timeBefore + 10 * root.FixedDeltaTime, root.SimulationTime, 6);
+    }
+
+    [Fact]
+    public void Spawn_WithPositionOnlyTransform_DefaultsRotationAndScale()
+    {
+        var (root, world) = NewRoot();
+
+        // This is what deserializing a position-only JSON transform produces:
+        // the omitted quaternion and scale come back as zero, not identity/one.
+        var partial = default(TRS);
+        partial.Position = new Vector3(1, 2, 3);
+
+        var receipt = Run(root, new SceneCommand
+        {
+            Op = SceneOp.Spawn,
+            WorldId = world.Id,
+            Name = "Visible",
+            Transform = partial,
+        });
+
+        Assert.True(receipt.Accepted, receipt.Error);
+        var element = world.FindElementById(receipt.CreatedId!.Value);
+        Assert.NotNull(element);
+        Assert.Equal(new Vector3(1, 2, 3), element!.LocalTransform.Position);
+        Assert.Equal(Quaternion.Identity, element.LocalTransform.Rotation);
+        Assert.Equal(Vector3.One, element.LocalTransform.Scale);
+
+        var journaled = root.Introspection.RecentJournal(1).Single();
+        Assert.NotNull(journaled.Command.Transform);
+        Assert.Equal(Quaternion.Identity, journaled.Command.Transform!.Value.Rotation);
+        Assert.Equal(Vector3.One, journaled.Command.Transform.Value.Scale);
+    }
+
+    [Fact]
+    public void Spawn_WithFullTransform_PreservesRotationAndScale()
+    {
+        var (root, world) = NewRoot();
+
+        var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f);
+        var transform = new TRS(
+            position: new Vector3(1, 2, 3),
+            rotation: rotation,
+            scale: new Vector3(2, 3, 4));
+
+        var receipt = Run(root, new SceneCommand
+        {
+            Op = SceneOp.Spawn,
+            WorldId = world.Id,
+            Name = "Placed",
+            Transform = transform,
+        });
+
+        Assert.True(receipt.Accepted, receipt.Error);
+        var element = world.FindElementById(receipt.CreatedId!.Value);
+        Assert.NotNull(element);
+        Assert.Equal(transform.Position, element!.LocalTransform.Position);
+        Assert.Equal(transform.Rotation, element.LocalTransform.Rotation);
+        Assert.Equal(transform.Scale, element.LocalTransform.Scale);
     }
 
     [Fact]
@@ -295,6 +389,32 @@ public sealed class SceneIntrospectionTests
 
         // The entry carries the command itself so the journal can be re-posted.
         Assert.Equal(element.Id, entry.Command.TargetId);
+        Assert.Equal(world.Id, entry.Command.WorldId);
+    }
+
+    [Fact]
+    public void Journal_ResolvesWorldId_WhenCallerOmitsIt()
+    {
+        var (root, world) = NewRoot();
+        var element = new Element("Implicit");
+        world.AddElement(element);
+
+        var command = new SceneCommand
+        {
+            RequestId = "j-2",
+            Op = SceneOp.SetActive,
+            // No WorldId: the target id selects the world.
+            TargetId = element.Id,
+            Actor = "test",
+            Value = SnapshotValue.From(false),
+        };
+
+        var receipt = Run(root, command);
+        Assert.True(receipt.Accepted, receipt.Error);
+
+        // Export/replay must not emit an all-zero Guid when the caller omitted
+        // the world; the applied world is written back onto the command.
+        var entry = root.Introspection.RecentJournal(1).Single();
         Assert.Equal(world.Id, entry.Command.WorldId);
     }
 

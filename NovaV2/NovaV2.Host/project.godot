@@ -11,6 +11,7 @@ config_version=5
 [application]
 
 config/name="NovaV2"
+config/version="1.0.0"
 run/main_scene="res://Main.tscn"
 config/features=PackedStringArray("4.8", "C#")
 
@@ -18,10 +19,17 @@ config/features=PackedStringArray("4.8", "C#")
 
 driver/driver="Dummy"
 
+[autoload]
+
+DebugMenu="*res://addons/debug_menu/debug_menu.tscn"
+
 [display]
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/frame_pacing/android/swappy_mode=0
+window/stretch/scale=1
+window/handheld/orientation=4
 
 [dotnet]
 
@@ -29,18 +37,29 @@ project/assembly_name="NovaV2.Host"
 
 [editor]
 
-run/main_run_args="--game ../../V12-Samples/PhysicsPlayground"
+run/main_run_args="--mcp-port=7420 --mcp-token=devtoken"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/workbench/plugin.cfg")
+enabled=PackedStringArray("res://addons/debug_menu/plugin.cfg", "res://addons/workbench/plugin.cfg")
 
 [physics]
 
 common/physics_ticks_per_second=120
 
+[rendering]
+
+textures/streaming/enabled=true
+rendering_device/driver.macos="vulkan"
+textures/vram_compression/import_s3tc_bptc=true
+textures/vram_compression/import_etc2_astc=true
+scaling_3d/fsr_sharpness=0.87
+
 [xr]
 
 openxr/enabled=true
+openxr/foveation_level=2
+openxr/foveation_dynamic=true
 openxr/extensions/hand_tracking=true
 shaders/enabled=true
+openxr/extensions/meta/color_space/starting_color_space=2

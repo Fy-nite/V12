@@ -32,6 +32,7 @@ public sealed class RendererResourceCache : IDisposable
     {
         public MaterialHandle Handle;
         public ShaderHandle Shader;
+        public MaterialDesc Desc;
         public long Version;
         public long LastUsedFrame;
     }
@@ -45,8 +46,10 @@ public sealed class RendererResourceCache : IDisposable
     private readonly IRenderer _renderer;
     private readonly IRendererLifecycle? _lifecycle;
     private readonly Dictionary<string, MeshEntry> _meshes = new(StringComparer.Ordinal);
+    private readonly Dictionary<MeshHandle, string> _meshKeys = new();
     private readonly Dictionary<string, TextureEntry> _textures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MaterialEntry> _materials = new(StringComparer.Ordinal);
+    private readonly Dictionary<MaterialHandle, string> _materialKeys = new();
     private readonly Dictionary<BuiltInShader, ShaderHandle> _shaders = new();
     private readonly Dictionary<string, CustomShaderEntry> _customShaders = new(StringComparer.Ordinal);
 
@@ -117,8 +120,29 @@ public sealed class RendererResourceCache : IDisposable
             Version = version,
             LastUsedFrame = _frame,
         };
+        _meshKeys[handle] = key;
         return handle;
     }
+
+    /// <summary>
+    /// Marks a mesh returned by <see cref="GetOrCreateMesh"/> as used this
+    /// frame. Callers that cache handles across frames use this so the eviction
+    /// pass does not destroy a mesh that is still on screen.
+    /// </summary>
+    public void TouchMesh(MeshHandle handle)
+    {
+        if (!_meshKeys.TryGetValue(handle, out var key))
+            return;
+
+        if (_meshes.TryGetValue(key, out var entry))
+            entry.LastUsedFrame = _frame;
+    }
+
+    /// <summary>True while a mesh handle returned earlier is still cached.</summary>
+    public bool IsMeshValid(MeshHandle handle) => _meshKeys.ContainsKey(handle);
+
+    /// <summary>True while a material handle returned earlier is still cached.</summary>
+    public bool IsMaterialValid(MaterialHandle handle) => _materialKeys.ContainsKey(handle);
 
     public TextureHandle GetOrCreateTexture(string key, in TextureData data, long version = 0)
     {
@@ -202,6 +226,7 @@ public sealed class RendererResourceCache : IDisposable
             if (entry.Shader.Value.Id != shader.Value.Id)
             {
                 _renderer.DestroyMaterial(entry.Handle);
+                _materialKeys.Remove(entry.Handle);
                 _materials.Remove(key);
             }
             else
@@ -212,6 +237,7 @@ public sealed class RendererResourceCache : IDisposable
                     entry.Version = version;
                 }
 
+                entry.Desc = desc;
                 MarkMaterialTexturesUsed(desc);
                 return entry.Handle;
             }
@@ -222,12 +248,32 @@ public sealed class RendererResourceCache : IDisposable
         {
             Handle = handle,
             Shader = shader,
+            Desc = desc,
             Version = version,
             LastUsedFrame = _frame,
         };
+        _materialKeys[handle] = key;
 
         MarkMaterialTexturesUsed(desc);
         return handle;
+    }
+
+    /// <summary>
+    /// Marks a material returned by <see cref="GetOrCreateMaterial"/> as used
+    /// this frame without rebuilding its key or descriptor. Producers that cache
+    /// material handles per element rely on this so the eviction pass does not
+    /// destroy a material that is still on screen.
+    /// </summary>
+    public void TouchMaterial(MaterialHandle handle)
+    {
+        if (!_materialKeys.TryGetValue(handle, out var key))
+            return;
+
+        if (!_materials.TryGetValue(key, out var entry))
+            return;
+
+        entry.LastUsedFrame = _frame;
+        MarkMaterialTexturesUsed(entry.Desc);
     }
 
     public void Dispose()
@@ -249,8 +295,10 @@ public sealed class RendererResourceCache : IDisposable
             TryDestroy(() => _renderer.DestroyShader(entry.Handle));
 
         _materials.Clear();
+        _materialKeys.Clear();
         _textures.Clear();
         _meshes.Clear();
+        _meshKeys.Clear();
         _shaders.Clear();
         _customShaders.Clear();
     }
@@ -266,8 +314,10 @@ public sealed class RendererResourceCache : IDisposable
 
         _epoch = epoch;
         _meshes.Clear();
+        _meshKeys.Clear();
         _textures.Clear();
         _materials.Clear();
+        _materialKeys.Clear();
         _shaders.Clear();
         _customShaders.Clear();
     }
@@ -281,6 +331,7 @@ public sealed class RendererResourceCache : IDisposable
                 continue;
 
             TryDestroy(() => _renderer.DestroyMesh(entry.Handle));
+            _meshKeys.Remove(entry.Handle);
             _meshes.Remove(key);
         }
     }
@@ -294,6 +345,7 @@ public sealed class RendererResourceCache : IDisposable
                 continue;
 
             TryDestroy(() => _renderer.DestroyMaterial(entry.Handle));
+            _materialKeys.Remove(entry.Handle);
             _materials.Remove(key);
         }
     }

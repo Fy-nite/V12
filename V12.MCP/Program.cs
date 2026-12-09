@@ -14,8 +14,12 @@ try
 }
 catch (Exception ex)
 {
+    // A configuration failure should still produce a usable MCP server: the
+    // first tool call reports why the probe could not be reached, including the
+    // candidate list when several games are running. Exiting here would leave
+    // the client with only a closed pipe.
     Console.Error.WriteLine("[V12.MCP] " + ex.Message);
-    return 1;
+    ProbeClient.Configure(ProbeClient.Unavailable(ex.Message));
 }
 
 var builder = Host.CreateApplicationBuilder(args);

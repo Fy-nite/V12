@@ -3,13 +3,20 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Numerics;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using V12.Core;
+using V12.Core.Interfaces.Renderer;
 using V12.Core.Introspection;
 
 namespace V12.MCP.Probe
@@ -25,6 +32,13 @@ namespace V12.MCP.Probe
     /// through <see cref="SceneIntrospection"/>, which is the part that has to be
     /// correct.
     /// </para>
+    ///
+    /// <para>
+    /// A network bind is wrapped in TLS with a per-process self-signed
+    /// certificate. The certificate is public material: it is written to the
+    /// handshake file so a client can pin it instead of trusting a CA it has
+    /// never heard of. The token never crosses the LAN in clear text.
+    /// </para>
     /// </summary>
     internal sealed class ProbeServer : IDisposable
     {
@@ -33,7 +47,9 @@ namespace V12.MCP.Probe
         private readonly GameRoot _root;
         private readonly ProbeOptions _options;
         private readonly TcpListener _listener;
+        private readonly InspectorService _inspector;
         private readonly CancellationTokenSource _cts = new();
+        private X509Certificate2? _certificate;
         private int _port;
 
         public ProbeServer(GameRoot root, ProbeOptions options)
@@ -41,19 +57,58 @@ namespace V12.MCP.Probe
             _root = root ?? throw new ArgumentNullException(nameof(root));
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _listener = new TcpListener(ResolveBind(options.Bind), options.Port);
+            _inspector = new InspectorService(root, options);
         }
 
-        public string Url
+        public bool Tls => _options.Tls;
+
+        /// <summary>Advertised URL, using a reachable LAN address for a wildcard bind.</summary>
+        public string Url => $"{Scheme}://{FormatHost(AdvertisedHost())}:{_port}/";
+
+        /// <summary>Loopback URL, so a local client does not have to route through the LAN address.</summary>
+        public string LocalUrl
         {
             get
             {
-                string host = _options.Bind is "0.0.0.0" or "any" or "*" or "::" ? "127.0.0.1" : _options.Bind;
-                return $"http://{host}:{_port}/";
+                string bind = (_options.Bind ?? "").Trim().ToLowerInvariant();
+
+                // A specific interface is only reachable on that address; the
+                // advertised URL is already the right one for a local client.
+                if (bind is not ("any" or "*" or "0.0.0.0" or "::" or "localhost"))
+                {
+                    if (!IPAddress.TryParse(bind, out var bound) || !IPAddress.IsLoopback(bound))
+                        return Url;
+                }
+
+                bool ipv6 = bind is "::" or "::1";
+                return $"{Scheme}://{FormatHost(ipv6 ? "::1" : "127.0.0.1")}:{_port}/";
             }
         }
 
+        /// <summary>Public half of the TLS certificate in PEM form, for client pinning.</summary>
+        public string? CertificatePem => _certificate?.ExportCertificatePem();
+
+        /// <summary>SHA-256 certificate hash, for client pinning.</summary>
+        public string? CertificateSha256 => _certificate?.GetCertHashString(HashAlgorithmName.SHA256);
+
+        private string Scheme => _options.Tls ? "https" : "http";
+
         public bool Start()
         {
+            if (_options.ValidationError is { } validationError)
+            {
+                GameRoot.Log.Error("MCP probe refused to start: {Error}", validationError);
+                Console.Error.WriteLine($"[V12.MCP.Probe] {validationError}");
+                return false;
+            }
+
+            if (_options.Tls)
+            {
+                _certificate = CreateCertificate();
+                if (_certificate is null)
+                    return false;
+            }
+
             try
             {
                 _listener.Start();
@@ -62,6 +117,8 @@ namespace V12.MCP.Probe
             {
                 GameRoot.Log.Error(ex, "MCP probe could not bind {Bind}:{Port}", _options.Bind, _options.Port);
                 Console.Error.WriteLine($"[V12.MCP.Probe] could not bind {_options.Bind}:{_options.Port}: {ex.Message}");
+                _certificate?.Dispose();
+                _certificate = null;
                 return false;
             }
 
@@ -75,16 +132,200 @@ namespace V12.MCP.Probe
             try { _cts.Cancel(); } catch { }
             try { _listener.Stop(); } catch { }
             _cts.Dispose();
+            _inspector.Dispose();
+            _certificate?.Dispose();
+            _certificate = null;
         }
 
         private static IPAddress ResolveBind(string bind)
-            => bind.ToLowerInvariant() switch
+        {
+            bind = (bind ?? "").Trim();
+            string value = bind.ToLowerInvariant();
+            switch (value)
             {
-                "localhost" => IPAddress.Loopback,
-                "any" or "*" or "0.0.0.0" => IPAddress.Any,
-                "::" or "::1" => IPAddress.IPv6Loopback,
-                _ => IPAddress.TryParse(bind, out var address) ? address : IPAddress.Loopback,
-            };
+                case "localhost":
+                    return IPAddress.Loopback;
+                case "any":
+                case "*":
+                case "0.0.0.0":
+                    return IPAddress.Any;
+                case "::":
+                    return IPAddress.IPv6Any;
+                case "::1":
+                    return IPAddress.IPv6Loopback;
+            }
+
+            if (IPAddress.TryParse(bind, out var address))
+                return address;
+
+            try
+            {
+                var addresses = Dns.GetHostAddresses(bind);
+                if (addresses.Length > 0)
+                    return addresses[0];
+            }
+            catch (SocketException) { }
+            catch (ArgumentException) { }
+
+            return IPAddress.Loopback;
+        }
+
+        private string AdvertisedHost()
+        {
+            string bind = (_options.Bind ?? "").Trim();
+            if (string.IsNullOrEmpty(bind)) return "127.0.0.1";
+            if (bind is "localhost" or "loopback") return "127.0.0.1";
+
+            if (IPAddress.TryParse(bind, out var address))
+            {
+                if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+                    return LanAddress();
+                return bind;
+            }
+
+            return bind is "any" or "*" or "0.0.0.0" or "::" ? LanAddress() : bind;
+        }
+
+        private static string LanAddress()
+        {
+            try
+            {
+                string? best = null;
+                int bestScore = int.MaxValue;
+
+                foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+                    if (adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                    foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+                    {
+                        var candidate = unicast.Address;
+                        if (candidate.AddressFamily != AddressFamily.InterNetwork) continue;
+                        if (IPAddress.IsLoopback(candidate)) continue;
+                        if (IsLinkLocal(candidate)) continue;
+
+                        int score = AddressScore(candidate);
+                        if (score >= bestScore) continue;
+
+                        best = candidate.ToString();
+                        bestScore = score;
+                    }
+                }
+
+                if (best is not null)
+                    return best;
+            }
+            catch
+            {
+                // Fall through to loopback; the probe still works locally.
+            }
+
+            return "127.0.0.1";
+        }
+
+        /// <summary>Prefer a normal private LAN address over a VPN or CGNAT one
+        /// when the probe advertises a wildcard bind.</summary>
+        private static int AddressScore(IPAddress address)
+        {
+            byte[] bytes = address.GetAddressBytes();
+            if (bytes[0] == 192 && bytes[1] == 168) return 0;
+            if (bytes[0] == 10) return 1;
+            if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return 2;
+            if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) return 4;
+            return 3;
+        }
+
+        private static bool IsLinkLocal(IPAddress address)
+        {
+            byte[] bytes = address.GetAddressBytes();
+            return bytes.Length == 4 && bytes[0] == 169 && bytes[1] == 254;
+        }
+
+        private static string FormatHost(string host)
+            => host.Contains(':') ? $"[{host}]" : host;
+
+        private static X509Certificate2? CreateCertificate()
+        {
+            try
+            {
+                using var rsa = RSA.Create(2048);
+                var request = new CertificateRequest(
+                    "CN=V12 MCP Probe",
+                    rsa,
+                    HashAlgorithmName.SHA256,
+                    RSASignaturePadding.Pkcs1);
+
+                var names = new SubjectAlternativeNameBuilder();
+                names.AddDnsName("localhost");
+                if (!string.IsNullOrWhiteSpace(Environment.MachineName))
+                {
+                    try { names.AddDnsName(Environment.MachineName); }
+                    catch (ArgumentException) { }
+                }
+                names.AddIpAddress(IPAddress.Loopback);
+                names.AddIpAddress(IPAddress.IPv6Loopback);
+                try
+                {
+                    foreach (var address in LocalAddresses())
+                        names.AddIpAddress(address);
+                }
+                catch
+                {
+                    // The loopback SANs are enough for a local client; a
+                    // network adapter query failing should not disable TLS.
+                }
+
+                request.CertificateExtensions.Add(names.Build());
+                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(
+                    X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+                    critical: false));
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                    new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") },
+                    critical: false));
+
+                using var created = request.CreateSelfSigned(
+                    DateTimeOffset.UtcNow.AddDays(-1),
+                    DateTimeOffset.UtcNow.AddYears(1));
+
+                // SslStream on Windows wants a certificate with a usable private
+                // key handle. Round-tripping the ephemeral key through PKCS#12 is
+                // the portable way to get one.
+                byte[] pfx = created.Export(X509ContentType.Pfx);
+                var loaded = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.Exportable);
+                if (loaded.HasPrivateKey)
+                    return loaded;
+
+                loaded.Dispose();
+                throw new CryptographicException("the generated certificate has no private key");
+            }
+            catch (Exception ex)
+            {
+                GameRoot.Log.Error(ex, "MCP probe could not create its TLS certificate");
+                Console.Error.WriteLine($"[V12.MCP.Probe] TLS certificate creation failed: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static IEnumerable<IPAddress> LocalAddresses()
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+                if (adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+                {
+                    var address = unicast.Address;
+                    if (address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (IPAddress.IsLoopback(address) || IsLinkLocal(address)) continue;
+                    if (seen.Add(address.ToString())) yield return address;
+                }
+            }
+        }
 
         private async Task AcceptLoopAsync()
         {
@@ -110,24 +351,50 @@ namespace V12.MCP.Probe
             using (client)
             {
                 client.NoDelay = true;
-                using var stream = client.GetStream();
 
                 try
                 {
-                    var request = await ReadRequestAsync(stream, _cts.Token).ConfigureAwait(false);
-                    if (request is null) return;
+                    using Stream stream = client.GetStream();
 
-                    var (status, body) = await RouteAsync(request).ConfigureAwait(false);
-                    string json = JsonSerializer.Serialize(body ?? new { }, body?.GetType() ?? typeof(object), ProbeJson.Options);
-                    await WriteAsync(stream, status, json, _cts.Token).ConfigureAwait(false);
+                    if (_certificate is null)
+                    {
+                        await HandleStreamAsync(stream).ConfigureAwait(false);
+                        return;
+                    }
+
+                    using var tls = new SslStream(stream, leaveInnerStreamOpen: false);
+                    var settings = new SslServerAuthenticationOptions
+                    {
+                        ServerCertificate = _certificate,
+                        ClientCertificateRequired = false,
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                        CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                    };
+
+                    await tls.AuthenticateAsServerAsync(settings, _cts.Token).ConfigureAwait(false);
+                    await HandleStreamAsync(tls).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
                 catch (IOException) { }
+                catch (AuthenticationException ex)
+                {
+                    GameRoot.Log.Warning(ex, "MCP probe TLS handshake failed");
+                }
                 catch (Exception ex)
                 {
                     GameRoot.Log.Warning(ex, "MCP probe request failed");
                 }
             }
+        }
+
+        private async Task HandleStreamAsync(Stream stream)
+        {
+            var request = await ReadRequestAsync(stream, _cts.Token).ConfigureAwait(false);
+            if (request is null) return;
+
+            var (status, body) = await RouteAsync(request).ConfigureAwait(false);
+            string json = JsonSerializer.Serialize(body ?? new { }, body?.GetType() ?? typeof(object), ProbeJson.Options);
+            await WriteAsync(stream, status, json, _cts.Token).ConfigureAwait(false);
         }
 
         // ── routing ─────────────────────────────────────────────────────
@@ -142,6 +409,7 @@ namespace V12.MCP.Probe
                     pid = Environment.ProcessId,
                     port = _port,
                     readOnly = _options.ReadOnly,
+                    tls = _options.Tls,
                     worlds = _root.WorldSessions.Count,
                     paused = _root.SimulationPaused,
                     tick = _root.SimulationTick,
@@ -170,6 +438,16 @@ namespace V12.MCP.Probe
 
                 if (request.Method == "GET" && request.Path == "/v1/snapshot")
                 {
+                    if (request.Query.TryGetValue("kind", out var filterKind)
+                        && !string.IsNullOrWhiteSpace(filterKind)
+                        && !IsKnownKind(filterKind))
+                    {
+                        return (400, new
+                        {
+                            error = $"unknown kind '{filterKind}'; supported: light, mesh, camera",
+                        });
+                    }
+
                     var snapshot = await SnapshotAsync().ConfigureAwait(false);
                     return (200, Shape(snapshot, request));
                 }
@@ -185,7 +463,11 @@ namespace V12.MCP.Probe
                     string id = request.Path["/v1/receipts/".Length..];
                     return _root.Introspection.TryGetReceipt(id, out var receipt)
                         ? (200, receipt)
-                        : (404, new { error = "no receipt for that request id" });
+                        : (404, new
+                        {
+                            error = $"no receipt for request id '{id}'. " +
+                                    $"The probe keeps the last {SceneIntrospection.ReceiptHistory} receipts.",
+                        });
                 }
 
                 if (request.Method == "GET" && request.Path.StartsWith("/v1/element/", StringComparison.Ordinal))
@@ -199,14 +481,22 @@ namespace V12.MCP.Probe
                     if (element is null)
                         return (404, new { error = $"element {elementId} was not found" });
 
-                    if (!IncludeComponents(request))
-                        element.Components.Clear();
-
-                    return (200, element);
+                    var (includeComponents, typesOnly) = ComponentShape(request);
+                    return (200, ShapeElement(element, includeComponents, typesOnly, IncludeFull(request)));
                 }
 
                 if (request.Method == "POST" && request.Path == "/v1/commands")
                     return await ApplyCommandsAsync(request).ConfigureAwait(false);
+
+                if (request.Path.StartsWith("/v1/inspector", StringComparison.OrdinalIgnoreCase)
+                    && await _inspector.RouteAsync(
+                        request.Method,
+                        request.Path,
+                        request.Query,
+                        request.Body).ConfigureAwait(false) is { } inspectorResult)
+                {
+                    return inspectorResult;
+                }
 
                 return (404, new { error = $"unknown route {request.Method} {request.Path}" });
             }
@@ -218,12 +508,27 @@ namespace V12.MCP.Probe
             {
                 return (400, new { error = "invalid JSON: " + ex.Message });
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                GameRoot.Log.Error(ex, "MCP probe route {Method} {Path} failed", request.Method, request.Path);
+                return (500, new { error = ex.GetBaseException().Message });
+            }
         }
 
         private async Task<(int Status, object? Body)> ApplyCommandsAsync(HttpRequest request)
         {
             if (_options.ReadOnly)
-                return (403, new { error = "probe is running in read-only mode (--mcp-readonly)" });
+            {
+                return (403, new
+                {
+                    error = "probe is running in read-only mode (--mcp-readonly); " +
+                            "restart the game without that switch to write",
+                });
+            }
 
             var commands = ParseCommands(request.Body);
             if (commands.Count == 0)
@@ -238,7 +543,8 @@ namespace V12.MCP.Probe
             {
                 return (504, new
                 {
-                    error = $"commands were queued but did not drain within {_options.CommandTimeout.TotalMilliseconds:0}ms",
+                    error = $"commands were queued but did not drain within {_options.CommandTimeout.TotalMilliseconds:0}ms; " +
+                            "the game is paused on a non-ticking thread or blocked",
                     pending = _root.Introspection.PendingCount,
                     requestIds = commands.Select(c => c.RequestId).ToArray(),
                 });
@@ -280,7 +586,8 @@ namespace V12.MCP.Probe
 
         private static object Shape(WorldSnapshot snapshot, HttpRequest request)
         {
-            bool includeComponents = IncludeComponents(request);
+            var (includeComponents, typesOnly) = ComponentShape(request);
+            bool includeFull = IncludeFull(request);
 
             IEnumerable<ElementSnapshot> elements = snapshot.Elements;
 
@@ -297,15 +604,18 @@ namespace V12.MCP.Probe
                     string.Equals(c.FullType, component, StringComparison.OrdinalIgnoreCase)));
             }
 
+            if (request.Query.TryGetValue("kind", out var kind) && !string.IsNullOrWhiteSpace(kind))
+                elements = elements.Where(e => e.Components.Any(c => MatchesKind(c, kind)));
+
             if (request.Query.TryGetValue("active", out var activeText) && bool.TryParse(activeText, out bool active))
                 elements = elements.Where(e => e.Active == active);
 
             if (TryInt(request, "limit") is { } limit)
                 elements = elements.Take(limit);
 
-            var list = elements.ToList();
-            if (!includeComponents)
-                foreach (var element in list) element.Components.Clear();
+            var shaped = elements
+                .Select(e => ShapeElement(e, includeComponents, typesOnly, includeFull))
+                .ToList();
 
             return new
             {
@@ -314,21 +624,81 @@ namespace V12.MCP.Probe
                 simulationTime = snapshot.SimulationTime,
                 paused = snapshot.Paused,
                 worlds = snapshot.Worlds,
-                elements = list,
+                elements = shaped,
             };
         }
+
+        /// <summary>
+        /// The compact shape omits the 4x4 world matrix, which is derivable from
+        /// the local TRS and the parent chain and doubles the size of a snapshot.
+        /// <c>full=true</c> includes it. An empty <c>uid</c> is omitted entirely:
+        /// most elements are intentionally unpinned and are addressed by id.
+        /// <c>components=types</c> keeps the component identity without the
+        /// property bags, which is all a tree or a list needs.
+        /// </summary>
+        private static Dictionary<string, object?> ShapeElement(
+            ElementSnapshot element,
+            bool includeComponents,
+            bool typesOnly,
+            bool includeFull)
+            => SceneShaper.Element(element, includeComponents, typesOnly, includeFull);
+
+        private static bool MatchesKind(ComponentSnapshot component, string kind)
+        {
+            if (kind.Equals("light", StringComparison.OrdinalIgnoreCase))
+                return component.Type.EndsWith("LightComponent", StringComparison.OrdinalIgnoreCase);
+
+            if (kind.Equals("mesh", StringComparison.OrdinalIgnoreCase))
+                return component.Type.Equals("MeshComponent", StringComparison.OrdinalIgnoreCase);
+
+            if (kind.Equals("camera", StringComparison.OrdinalIgnoreCase))
+                return component.Type.Contains("Camera", StringComparison.OrdinalIgnoreCase);
+
+            return false;
+        }
+
+        private static bool IsKnownKind(string kind)
+            => kind.Equals("light", StringComparison.OrdinalIgnoreCase)
+               || kind.Equals("mesh", StringComparison.OrdinalIgnoreCase)
+               || kind.Equals("camera", StringComparison.OrdinalIgnoreCase);
 
         private static int? TryInt(HttpRequest request, string key)
             => request.Query.TryGetValue(key, out var text) && int.TryParse(text, out int value) ? value : null;
 
-        private static bool IncludeComponents(HttpRequest request)
-            => !request.Query.TryGetValue("components", out var value)
-               || !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+        private static (bool Include, bool TypesOnly) ComponentShape(HttpRequest request)
+        {
+            if (!request.Query.TryGetValue("components", out var value))
+                return (true, false);
+
+            if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase))
+                return (false, false);
+
+            if (string.Equals(value, "types", StringComparison.OrdinalIgnoreCase))
+                return (true, true);
+
+            return (true, false);
+        }
+
+        private static bool IncludeFull(HttpRequest request)
+            => request.Query.TryGetValue("full", out var value)
+               && bool.TryParse(value, out bool full)
+               && full;
 
         private bool Authorized(HttpRequest request)
-            => request.Headers.TryGetValue("Authorization", out var header)
-               && header.StartsWith(AuthScheme, StringComparison.OrdinalIgnoreCase)
-               && string.Equals(header[AuthScheme.Length..].Trim(), _options.Token, StringComparison.Ordinal);
+        {
+            if (!request.Headers.TryGetValue("Authorization", out var header)
+                || !header.StartsWith(AuthScheme, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string provided = header[AuthScheme.Length..].Trim();
+            byte[] expected = Encoding.UTF8.GetBytes(_options.Token);
+            byte[] actual = Encoding.UTF8.GetBytes(provided);
+
+            // Fixed-time comparison: a local process should not be able to
+            // discover the token one character at a time.
+            return expected.Length == actual.Length
+                   && CryptographicOperations.FixedTimeEquals(expected, actual);
+        }
 
         // ── wire ────────────────────────────────────────────────────────
 
@@ -341,7 +711,7 @@ namespace V12.MCP.Probe
             public byte[] Body = Array.Empty<byte>();
         }
 
-        private static async Task<HttpRequest?> ReadRequestAsync(NetworkStream stream, CancellationToken ct)
+        private static async Task<HttpRequest?> ReadRequestAsync(Stream stream, CancellationToken ct)
         {
             var buffer = new byte[16 * 1024];
             using var accumulated = new MemoryStream();
@@ -431,13 +801,14 @@ namespace V12.MCP.Probe
             }
         }
 
-        private static async Task WriteAsync(NetworkStream stream, int status, string json, CancellationToken ct)
+        private static async Task WriteAsync(Stream stream, int status, string json, CancellationToken ct)
         {
             byte[] body = Encoding.UTF8.GetBytes(json);
             string head =
                 $"HTTP/1.1 {status} {Reason(status)}\r\n" +
                 "Content-Type: application/json; charset=utf-8\r\n" +
                 $"Content-Length: {body.Length}\r\n" +
+                "Cache-Control: no-store\r\n" +
                 "Server: V12.MCP.Probe/1\r\n" +
                 "Connection: close\r\n\r\n";
 
@@ -468,7 +839,11 @@ namespace V12.MCP.Probe
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             IncludeFields = true,
-            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+            Converters =
+            {
+                new SnapshotValueJsonConverter(),
+                new JsonStringEnumConverter(JsonNamingPolicy.CamelCase),
+            },
         };
     }
 }

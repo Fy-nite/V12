@@ -23,9 +23,9 @@ namespace V12.Gravity
         public void Add(GravitySource source) => _sources.Add(source);
 
         public void Add(Vector3 position, float mu, float surfaceRadius = 0f,
-            float sphereOfInfluence = 0f)
+            float sphereOfInfluence = 0f, Vector3 frameAcceleration = default)
             => _sources.Add(new GravitySource(
-                position, mu, surfaceRadius, sphereOfInfluence));
+                position, mu, surfaceRadius, sphereOfInfluence, frameAcceleration));
 
         public bool RemoveAt(int index)
         {

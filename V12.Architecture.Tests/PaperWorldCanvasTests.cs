@@ -20,8 +20,23 @@ public sealed class PaperWorldCanvasTests
         var root = new GameRoot();
         var paper = new ProwlPaperRenderer(640, 360, 1f);
         paper.WorldCanvasRendererFactory = (_, _, _) => new PaperCanvasRenderer();
-        root.Registry.RegisterOrReplace("IUIRenderer", paper);
+        // The engine loop no longer hands UI to a renderer; the host pipeline
+        // owns the capture, exactly as a real host does.
+        root.RenderPipeline = new UiPipeline(paper);
         return (root, paper);
+    }
+
+    private sealed class UiPipeline(ProwlPaperRenderer paper) : IRenderFramePipeline
+    {
+        public void Render(float deltaTime)
+        {
+            var root = GameRoot.Instance;
+            if (root is null || !root.ConsumeRenderDirty())
+                return;
+
+            paper.ApplyUI(root.CaptureUI());
+            paper.step();
+        }
     }
 
     private static World CreateWorld(GameRoot root)

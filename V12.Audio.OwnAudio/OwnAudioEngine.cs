@@ -12,7 +12,7 @@ namespace V12.Audio.OwnAudio;
 /// apply and every channel is a real native track with its own gain, pan, tempo,
 /// pitch, mute, effects and output routing.
 /// </summary>
-public sealed class OwnAudioEngine : IAudioEngine
+public sealed class OwnAudioEngine : IAudioEngine, IAudioCaptureProvider
 {
     private readonly AudioEngineOptions _options;
     private readonly object _sync = new();
@@ -372,6 +372,39 @@ public sealed class OwnAudioEngine : IAudioEngine
             if (_nativeEngine is null)
                 return Array.Empty<AudioDeviceInfo>();
             return MapDevices(_nativeEngine.EnumerateInputDevices());
+        }
+    }
+
+    /// <summary>
+    /// Opens a raw capture stream from the configured input device. Unlike
+    /// <see cref="AudioChannelKind.Input"/>, this does not route the microphone into
+    /// the mixer, so voice chat can encode it without monitoring itself.
+    /// </summary>
+    public IAudioCapture OpenCapture(in AudioCaptureDesc desc)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _status == AudioEngineStatus.Disposed)
+                throw new AudioEngineException("The audio engine is disposed.");
+
+            if (_nativeEngine is null)
+                throw new AudioEngineException("The native engine is not open.");
+
+            if (!_options.EnableInput)
+                throw new AudioEngineException(
+                    "Capture needs AudioEngineOptions.EnableInput = true before the engine starts.");
+
+            var device = _inputDevice;
+            if (device is null)
+                throw new AudioEngineException("No usable input device was opened.");
+
+            int rate = desc.SampleRate > 0 ? desc.SampleRate : _options.SampleRate;
+            int channels = Math.Clamp(desc.Channels > 0 ? desc.Channels : 1, 1, 2);
+            int buffer = Math.Max(16, desc.BufferFrames > 0 ? desc.BufferFrames : _options.BufferSize);
+
+            var config = new AudioStreamConfig(rate, channels, SampleFormat.F32, buffer);
+            var stream = _nativeEngine.OpenBufferedInputStream(device, config);
+            return new OwnAudioCapture(stream, rate, channels);
         }
     }
 

@@ -13,7 +13,8 @@ param(
     [switch]$HotReload,
     [switch]$NoWait,
     [switch]$NoLog,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string[]]$Arguments = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,10 @@ $ErrorActionPreference = 'Stop'
 
 $launch = Resolve-V12DemoLaunch -Demo $Demo -UseGame:$UseGame -Exe $Exe -Pak $Pak -Xr $Xr -Headless:$Headless -HotReload:$HotReload
 $logPrefix = if ($NoLog) { $null } else { New-V12LogPrefix -LogDir $LogDir -Name "client-$Demo" }
+
+# App-specific switches go after the engine args; see GameRoot.LaunchArguments.
+$launchArgs = @($launch.Arguments) + @(Expand-V12ArgumentList $Arguments)
+$launch.Arguments = $launchArgs
 
 Show-V12Launch -Launch $launch -Mode 'client' -Port $Port -LogPrefix $logPrefix
 Show-V12FreshnessWarning -Launch $launch
@@ -30,7 +35,7 @@ if ($DryRun) { return }
 
 $process = Start-V12Process `
     -Exe $launch.Exe `
-    -Arguments $launch.Arguments `
+    -Arguments $launchArgs `
     -WorkingDirectory $launch.WorkingDirectory `
     -Mode 'client' `
     -HostAddress $HostAddress `

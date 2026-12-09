@@ -4,7 +4,7 @@ namespace V12.Rendering;
 /// Reference renderer: records frames, validates handles/epochs/dependencies and
 /// discards GPU work. It is the headless/test implementation of the contract.
 /// </summary>
-public sealed class NullRenderer : IRenderer, IRendererLifecycle
+public sealed class NullRenderer : IRenderer, IRendererLifecycle, IPartialTextureUpload
 {
     private sealed class MeshRecord
     {
@@ -55,7 +55,12 @@ public sealed class NullRenderer : IRenderer, IRendererLifecycle
     private uint _nextId;
     private RenderFrameLease? _lastFrame;
 
-    public RendererCapabilities Capabilities { get; } = RendererCapabilities.All;
+    public NullRenderer(RendererCapabilities? capabilities = null)
+    {
+        Capabilities = capabilities ?? RendererCapabilities.All;
+    }
+
+    public RendererCapabilities Capabilities { get; }
 
     public DeviceEpoch CurrentEpoch
     {
@@ -175,6 +180,23 @@ public sealed class NullRenderer : IRenderer, IRendererLifecycle
             if (record.Owner is not null)
                 RejectLocked($"Texture {texture.Value} is owned by a render target; resize the target instead.");
             record.Data = data;
+        }
+    }
+
+    /// <summary>Region uploads received, for tests/diagnostics.</summary>
+    public int PartialUpdateCount { get; private set; }
+
+    /// <summary>Most recent region upload (x, y, width, height), for tests.</summary>
+    public (int X, int Y, int Width, int Height) LastPartialRegion { get; private set; }
+
+    public void UpdateTextureRegion(TextureHandle texture, in TextureData data, int x, int y)
+    {
+        lock (_lock)
+        {
+            RequireAvailableLocked();
+            RequireLocked(texture.Value, ResourceKind.Texture);
+            PartialUpdateCount++;
+            LastPartialRegion = (x, y, data.Width, data.Height);
         }
     }
 

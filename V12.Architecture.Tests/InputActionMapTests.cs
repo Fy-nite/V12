@@ -121,6 +121,55 @@ public sealed class InputActionMapTests
     }
 
     [Fact]
+    public void DeltaNameAxis_AccumulatesBetweenUpdates()
+    {
+        var map = new InputActionMap();
+        map.BindDeltaAxis("MouseLookX", "mouse_dx", "");
+
+        map.OnInputEvent(new InputEvent
+        {
+            Type = InputEventType.Axis,
+            Name = "mouse_dx",
+            Value = 12f,
+        });
+        map.OnInputEvent(new InputEvent
+        {
+            Type = InputEventType.Axis,
+            Name = "mouse_dx",
+            Value = 30f,
+        });
+        map.Update(0f);
+
+        // The host can publish several motion events per rendered frame; all of
+        // them are real travel and none may be dropped.
+        Assert.Equal(42f, map.GetAxis("MouseLookX"));
+    }
+
+    [Fact]
+    public void PlainNameAxis_KeepsOnlyTheLatestValue()
+    {
+        var map = new InputActionMap();
+        map.BindAxis("MoveX", "xr_left_stick_x", "");
+
+        map.OnInputEvent(new InputEvent
+        {
+            Type = InputEventType.Axis,
+            Name = "xr_left_stick_x",
+            Value = 0.5f,
+        });
+        map.OnInputEvent(new InputEvent
+        {
+            Type = InputEventType.Axis,
+            Name = "xr_left_stick_x",
+            Value = 0.75f,
+        });
+        map.Update(0f);
+
+        // A stick reports its position, not travel; adding would drift it.
+        Assert.Equal(0.75f, map.GetAxis("MoveX"));
+    }
+
+    [Fact]
     public void NameAxis_ClampsToStickRange()
     {
         var map = new InputActionMap();
@@ -225,10 +274,97 @@ public sealed class InputActionMapTests
         Assert.False(map.GetButtonUp("Jump"));
     }
 
+    [Fact]
+    public void PadButton_DeviceBinding_IgnoresOtherDevices()
+    {
+        var map = new InputActionMap();
+        map.BindButton("Jump", 0, GamepadButton.A);
+
+        map.OnInputEvent(PadButton(InputEventType.ButtonDown, 1, GamepadButton.A));
+        map.Update(0f);
+
+        Assert.False(map.GetButton("Jump"));
+
+        map.OnInputEvent(PadButton(InputEventType.ButtonUp, 1, GamepadButton.A));
+        map.OnInputEvent(PadButton(InputEventType.ButtonDown, 0, GamepadButton.A));
+        map.Update(0f);
+
+        Assert.True(map.GetButton("Jump"));
+        Assert.True(map.GetButtonDown("Jump"));
+    }
+
+    [Fact]
+    public void PadAxis_DeviceBinding_ReadsOnlyItsDevice()
+    {
+        var map = new InputActionMap();
+        map.BindAxis("MoveX", 0, GamepadAxis.LeftX);
+
+        map.OnInputEvent(PadAxisEvent(1, GamepadAxis.LeftX, 0.8f));
+        map.Update(0f);
+        Assert.Equal(0f, map.GetAxis("MoveX"));
+
+        map.OnInputEvent(PadAxisEvent(0, GamepadAxis.LeftX, -0.4f));
+        map.Update(0f);
+        Assert.Equal(-0.4f, map.GetAxis("MoveX"));
+
+        map.OnInputEvent(PadAxisEvent(1, GamepadAxis.LeftX, 0.9f));
+        map.Update(0f);
+        Assert.Equal(-0.4f, map.GetAxis("MoveX"));
+    }
+
+    [Fact]
+    public void PadButton_AnyDeviceBinding_RespondsToEveryPad()
+    {
+        var map = new InputActionMap();
+        map.BindButton("Jump", GamepadButton.A);
+
+        map.OnInputEvent(PadButton(InputEventType.ButtonDown, 1, GamepadButton.A));
+        map.Update(0f);
+
+        Assert.True(map.GetButton("Jump"));
+
+        map.OnInputEvent(PadButton(InputEventType.ButtonDown, 0, GamepadButton.A));
+        map.Update(0f);
+
+        Assert.True(map.GetButton("Jump"));
+    }
+
+    [Fact]
+    public void PadButton_DeviceQuickTap_LatchesBothEdges()
+    {
+        var map = new InputActionMap();
+        map.BindButton("Jump", 2, GamepadButton.A);
+
+        map.OnInputEvent(PadButton(InputEventType.ButtonDown, 2, GamepadButton.A));
+        map.OnInputEvent(PadButton(InputEventType.ButtonUp, 2, GamepadButton.A));
+        map.Update(0f);
+
+        Assert.False(map.GetButton("Jump"));
+        Assert.True(map.GetButtonDown("Jump"));
+        Assert.True(map.GetButtonUp("Jump"));
+    }
+
     private static InputEvent Button(InputEventType type, InputKey key) => new()
     {
         Type = type,
         Name = key.ToString(),
         Key = key,
+    };
+
+    private static InputEvent PadButton(InputEventType type, int device, GamepadButton button) => new()
+    {
+        Type = type,
+        Name = button.ToString(),
+        PadButton = button,
+        Device = device,
+    };
+
+    private static InputEvent PadAxisEvent(int device, GamepadAxis axis, float value) => new()
+    {
+        Type = InputEventType.Axis,
+        Name = axis.ToString(),
+        PadAxis = axis,
+        Device = device,
+        Value = value,
     };
 }

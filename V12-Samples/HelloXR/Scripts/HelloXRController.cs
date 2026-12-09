@@ -26,7 +26,6 @@ namespace HelloXR.Components
         private const float GrabDistance = 0.45f;
         private const float GrabThreshold = 0.6f;
         private const float ReleaseThreshold = 0.3f;
-        private const float MoveSpeed = 2.2f;
 
         private InputActionMap? _actions;
         private IWorldElement? _owner;
@@ -121,8 +120,6 @@ namespace HelloXR.Components
             actions.BindAxis("RightTrigger", "xr_right_trigger", "");
             actions.BindButton("LeftTriggerClick", "xr_left_trigger_click");
             actions.BindButton("RightTriggerClick", "xr_right_trigger_click");
-            actions.BindAxis("MoveX", "xr_left_stick_x", "");
-            actions.BindAxis("MoveZ", "xr_left_stick_y", "");
 
             actions.BindButton("Reset", "xr_right_primary_click");
             actions.AddButton("Reset", InputKey.Space);   // desktop fallback
@@ -144,25 +141,7 @@ namespace HelloXR.Components
             if (_actions.GetButtonDown("Reset"))
                 ResetBox();
 
-            MoveRig(deltaTime);
             UpdateGrab();
-        }
-
-        private void MoveRig(float deltaTime)
-        {
-            if (_owner is null)
-                return;
-
-            float x = _actions!.GetAxis("MoveX");
-            float z = _actions.GetAxis("MoveZ");
-            if (Math.Abs(x) < 0.01f && Math.Abs(z) < 0.01f)
-                return;
-
-            var lt = _owner.LocalTransform;
-            var position = lt.Position;
-            position.X = Math.Clamp(position.X + x * MoveSpeed * deltaTime, -5f, 5f);
-            position.Z = Math.Clamp(position.Z + z * MoveSpeed * deltaTime, -5f, 5f);
-            _owner.LocalTransform = new TRS(position, lt.Rotation, lt.Scale);
         }
 
         private void UpdateGrab()

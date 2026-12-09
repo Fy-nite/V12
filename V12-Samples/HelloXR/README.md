@@ -11,7 +11,9 @@ a box you can pick up.
 - **Squeeze the trigger** while your hand is near the orange box to grab it,
   move it, and release the trigger to drop it.
 - **A / X** (right primary) or **Space** resets the box.
-- **Left thumbstick** moves the rig.
+- **Left thumbstick** moves the rig. This is a `PlayerRigComponent` on `Player`
+  with `XrInput` and `Walk`; the controller only handles grab and reset.
+- **A / X** (right primary) or **Space** resets the box.
 
 Without a headset the sample still runs: OpenXR fails to initialise, the
 renderer stays flat, and the desktop camera shows the box and the two hands so
@@ -36,7 +38,7 @@ Pass `--xr 0` to force the flat preview.
 
 The host owns tracking, not the game:
 
-- `NovaV2XRService` (in `NovaV2.Shared`) creates the `XROrigin3D`, an
+- `NovaV2XRService` (in `NovaV2.Host`) creates the `XROrigin3D`, an
   `XRCamera3D` and two `XRController3D`s, initialises OpenXR, and sets
   `Viewport.UseXR`.
 - Every frame it mirrors the tracked poses onto the V12 elements that carry

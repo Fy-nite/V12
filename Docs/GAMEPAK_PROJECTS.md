@@ -1,10 +1,12 @@
 # V12 Game Paks (.NET)
 
-How a C#/.NET game pak is structured, how the renderer discovers it, which
+How a .NET game pak is structured, how the renderer discovers it, which
 MSBuild keys to use, and what goes in `manifest.json`.
 
 This is the reference for `vcsdk new net`, `vcsdk pack`, and hand-written
-`.csproj` game paks. For the CLI itself see `V12-Sdk/README.md`.
+game paks. The gameplay project may be C# (`.csproj`), Visual Basic
+(`.vbproj`), F# (`.fsproj`) or G# (`.gsproj`); see
+[§6](#6-build-and-run). For the CLI itself see `V12-Sdk/README.md`.
 
 ---
 
@@ -16,7 +18,14 @@ code; a renderer backend only draws frames. You do not write a `Main`, and you
 do not need an `IV12Gamepack` entry point.
 
 `vcsdk pack` stages the published assembly and packs the archive. `vcsdk build`
-on a directory containing a `.csproj` delegates to `pack`.
+on a directory containing any supported project file (`.csproj`, `.vbproj`,
+`.fsproj`, `.gsproj`) delegates to `pack`.
+
+When content is packed from a project directory, tooling/output folders are
+never included: any `.vs`, `.git`, `bin` or `obj` segment, and a root-level
+`build/` folder, are skipped. The raw-tree `vcsdk build` path relies on this:
+Visual Studio keeps `.vs/<solution>/FileContentIndex/*.vsidx` locked while a
+solution is open, and those index files must not be read, let alone archived.
 
 ---
 
@@ -34,6 +43,11 @@ on a directory containing a `.csproj` delegates to `pack`.
 The descriptor replaces name-based discovery. Nothing infers the game from what
 the executable is called, so a host can be renamed freely and one installed
 player can run any pak.
+
+An embedded shell (NovaV2's Android APK) adds Godot-resource discovery after the
+engine steps above: `res://game.json` or `res://gamepaks/game.json`, then
+`res://<exe-name>.v12pak`, then the first `*.v12pak` at the package root or in
+`res://gamepaks`.
 
 `vcsdk pack` and `vcsdk build` write it beside the pak. A multi-RID build writes
 `<pak stem>.game.json` per pak, because several paks in one folder cannot all be
@@ -119,7 +133,7 @@ Attach a component by its type name in `world.xml`:
 <Element name="Spinner">
   <Component type="TransformComponent" x="0" y="1" z="0" />
   <Component type="MeshComponent" Shape="Box" Width="1" Height="1" Depth="1" />
-  <Component type="MeshRenderer" MeshTargetName="Mesh" />
+  <Component type="MeshRendererComponent" MeshTargetName="Mesh" />
   <Component type="MaterialComponent" R="0.82" G="0.52" B="0.24" A="1" Roughness="0.55" />
   <Component type="MyGameScript" Speed="45" />
 </Element>
@@ -128,6 +142,9 @@ Attach a component by its type name in `world.xml`:
 `WorldMLParser` matches the simple name or the fully qualified name,
 case-insensitively. Direct attributes are assigned to public properties, so
 `Speed="45"` sets `MyGameScript.Speed`.
+
+The built-in catalogue - type names, properties, defaults and units - is in
+[`COMPONENT_REFERENCE.md`](COMPONENT_REFERENCE.md).
 
 ### Requirements and rules
 
@@ -368,8 +385,9 @@ deletes the cache.
 ## 6. Build and run
 
 ```powershell
-# one-time: scaffold
+# one-time: scaffold (cs by default; vb, fs and gs also supported)
 vcsdk new net --name MyGame -o D:\git\MyGame
+vcsdk new net --name MyGame --language vb -o D:\git\MyGame
 
 # build the project and pack bin/MyGame.v12pak, copying the renderer beside it
 vcsdk pack D:\git\MyGame
@@ -377,7 +395,7 @@ vcsdk pack D:\git\MyGame
 # equivalent for a project directory
 vcsdk build D:\git\MyGame
 
-# watch .cs/.csproj/content and repack on change
+# watch project sources/content and repack on change
 vcsdk serve D:\git\MyGame
 
 # watch, then push each build to a connected headset and relaunch it
@@ -431,3 +449,39 @@ first build so `~/.purr/packages` and `~/.purr/sdk/V12.props` exist.
 | Pak loads but the wrong/none world shows | An `IV12Gamepack.OnStart` called `CreateWorld` with a different name, creating and selecting a second world | Remove the world creation, or stop shipping `worlds/` |
 | `NU1101` / restore cannot find `Finite.V12.*` | The Purr feed is missing packages | Run `vcsdk sync` |
 | Version mismatch warning | Pak and renderer built from different engine versions | Rebuild the pak or set `--strict` to make it an error |
+
+### Load diagnostics
+
+A pak load reports problems as structured diagnostics instead of only writing a
+log line. The pak keeps loading without the skipped part, and the host prints
+each entry with a fix hint. NovaV2 forwards them through Godot's `PushWarning` /
+`PushError`, so they appear in the console and in `adb logcat`.
+
+| Code | Meaning | Usually means |
+|---|---|---|
+| `V12PAK001` | The archive could not be loaded at all | Truncated download, wrong engine version, unreadable cache |
+| `V12PAK101` | A managed dependency in `bin/` failed to load | Missing assembly in `bin/` or `paks/` |
+| `V12PAK102` | A gamepak DLL in `paks/` failed to load | Built against another engine version, or a dependency is missing |
+| `V12PAK103` | C# component sources failed to compile | Compiler output is in the diagnostic detail |
+| `V12PAK104` | Compiled C# components failed to load | A type the sources use is missing from the host |
+| `V12PAK105` | A declared dependency pak was not found | Ship it in `dependencies/` or next to the pak |
+| `V12PAK106` | A declared dependency pak failed to load | Version mismatch or corrupt dependency |
+| `V12PAK107` | A `.ct` / `.orbt` script entrypoint failed | Broken entrypoint or engine mismatch |
+
+Example:
+
+```
+V12PAK102 Failed to load gamepak DLL 'MyGame.dll' from the pak.
+  Detail: Could not load file or assembly 'Newtonsoft.Json, Version=13.0.0.0'.
+  Fix: Build the DLL against this engine version, and check that every assembly it references is in paks/ or bin/.
+```
+
+Native libraries are the other common case: Android and iOS will not load a
+native library from app-writable storage, so a `bin/libfoo.so` diagnostic means
+that library belongs in the host app (`lib/<abi>/` on Android), not in the pak.
+
+NovaV2 also puts the first four diagnostics on screen: a text panel in flat mode,
+and a world-space label attached to the headset camera in XR. `F8` toggles it and
+it hides itself after 30 seconds, so a headset user sees the failure without
+`adb logcat`. The full detail stays in the log.
+

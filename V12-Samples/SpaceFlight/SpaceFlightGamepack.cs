@@ -1,4 +1,5 @@
 using System.IO;
+using System.Numerics;
 using V12;
 using V12.Basic;
 using V12.Core;
@@ -22,6 +23,11 @@ public sealed class SpaceFlightGamepack : IV12Gamepack
             ?? throw new InvalidOperationException("No active GameRoot when SpaceFlight initialized.");
 
         BasicRegistry.RegisterAll(_root);
+
+        // SpaceFlight is point-mass only. Clear the backend's default -9.81
+        // before the scene is built so an early or late physics service lookup
+        // cannot leave a world-down bias under the orbital field.
+        _root.PhysicsBackend?.Gravity = Vector3.Zero;
 
         // Dev gamepaks are loaded from a folder and the host does not mount a
         // resolver for that mode. The build copies Assets beside the gamepak

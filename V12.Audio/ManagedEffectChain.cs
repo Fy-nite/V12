@@ -1,3 +1,5 @@
+using V12.Audio.Tracing;
+
 namespace V12.Audio;
 
 /// <summary>
@@ -90,6 +92,8 @@ public sealed class ManagedEffectChain : IManagedEffectChain, IDisposable
                 nameof(frames),
                 frames,
                 $"{frames} frames of {_channels} channels need {required} samples, but the buffer holds {interleaved.Length}.");
+
+        using var _zone = V12Trace.BeginZone("Audio.EffectChain.Process", V12Trace.Colors.Audio);
 
         foreach (var effect in _effects)
             effect.Process(interleaved, frames);

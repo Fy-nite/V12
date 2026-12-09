@@ -16,9 +16,28 @@
 
     Override any path with -p:V12EngineProject=... etc.
   -->
+  <!--
+    Tracy instrumentation switch. Pass -p:V12Tracy=true (what the
+    sync tracy flag and tools/pack-purr.ps1 do), or set the V12Tracy
+    environment variable for builds you do not invoke through dotnet -p:
+    (the Godot editor's C# build, a Godot export). Every project chained to
+    this file then compiles with the TRACY define, which turns
+    V12Profiler (and the below-engine package shims) from no-ops into real
+    Tracy zones/plots. Environment variables are imported as MSBuild
+    properties, so the env form needs no extra wiring.
+  -->
+  <PropertyGroup Condition="'$(V12Tracy)' == 'true'">
+    <DefineConstants>$(DefineConstants);TRACY</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup>
     <!-- Single source of truth for Finite.* versions -->
     <V12Version Condition="'$(V12Version)' == ''">1.0.0</V12Version>
+
+    <!-- OwnAudioSharp ships its Rust core as a runtimes/<rid>/native asset.
+         Godot editor builds do not copy those for a RID-less build, so the
+         host copies them explicitly. Keep the version here for both files. -->
+    <OwnAudioSharpVersion Condition="'$(OwnAudioSharpVersion)' == ''">4.0.12</OwnAudioSharpVersion>
 
     <!-- Purr home (SDK consumes this via -p:PurrHome) -->
     <PurrHome Condition="'$(PurrHome)' == '' and '$(PURR_HOME)' != ''">$(PURR_HOME)</PurrHome>
@@ -36,15 +55,17 @@
     <V12RenderingProject>$(V12MonorepoRoot)V12.Rendering/V12.Rendering.csproj</V12RenderingProject>
     <V12AudioProject>$(V12MonorepoRoot)V12.Audio/V12.Audio.csproj</V12AudioProject>
     <V12AudioOwnAudioProject>$(V12MonorepoRoot)V12.Audio.OwnAudio/V12.Audio.OwnAudio.csproj</V12AudioOwnAudioProject>
-    <V12BasicProject>$(V12MonorepoRoot)V12.Basic/V12.Basic.csproj</V12BasicProject>
+    <V12VoiceProject>$(V12MonorepoRoot)V12.Voice/V12.Voice.csproj</V12VoiceProject>    <V12BasicProject>$(V12MonorepoRoot)V12.Basic/V12.Basic.csproj</V12BasicProject>
     <V12BasicRoot>$(V12MonorepoRoot)V12.Basic</V12BasicRoot>
     <V12PhysicsProject>$(V12MonorepoRoot)V12.Physics/V12.Physics.csproj</V12PhysicsProject>
     <V12GravityProject>$(V12MonorepoRoot)V12.Gravity/V12.Gravity.csproj</V12GravityProject>
+    <V12VehicleProject>$(V12MonorepoRoot)V12.Vehicle/V12.Vehicle.csproj</V12VehicleProject>
     <V12VoxelProject>$(V12MonorepoRoot)V12.Voxel/V12.Voxel.csproj</V12VoxelProject>
     <V12SkeletalProject>$(V12MonorepoRoot)V12.Skeletal/V12.Skeletal.csproj</V12SkeletalProject>
     <V12PakProject>$(V12MonorepoRoot)V12.Pak/V12.Pak.csproj</V12PakProject>
     <V12HostProject>$(V12MonorepoRoot)V12.Host/V12.Host.csproj</V12HostProject>
     <V12PaperProject>$(V12MonorepoRoot)V12.Paper/V12.Paper.csproj</V12PaperProject>
+    <V12RuntimeProject>$(V12MonorepoRoot)V12.Runtime/V12.Runtime.csproj</V12RuntimeProject>
     <V12EditorProject>$(V12MonorepoRoot)V12.Editor/V12.Editor.csproj</V12EditorProject>
     <V12BindingsProject>$(V12MonorepoRoot)V12.Basic/libs/V12.Bindings/V12.Bindings.csproj</V12BindingsProject>
     <ContractRuntimeProject>$(V12MonorepoRoot)Contract/Contract.Runtime/Contract.Runtime.csproj</ContractRuntimeProject>

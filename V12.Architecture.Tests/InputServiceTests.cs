@@ -56,6 +56,85 @@ public sealed class InputServiceTests
         Assert.False(second.SawPointer);
     }
 
+    [Fact]
+    public void PadState_TracksButtonsAndAxesPerDevice()
+    {
+        var input = new InputService();
+
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.ButtonDown,
+            Name = nameof(GamepadButton.A),
+            PadButton = GamepadButton.A,
+            Device = 0,
+        });
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.Axis,
+            Name = nameof(GamepadAxis.LeftX),
+            PadAxis = GamepadAxis.LeftX,
+            Device = 1,
+            Value = 0.65f,
+        });
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.Axis,
+            Name = nameof(GamepadAxis.TriggerRight),
+            PadAxis = GamepadAxis.TriggerRight,
+            Device = 0,
+            Value = 0.4f,
+        });
+
+        var pad0 = input.GetPadState(0);
+        var pad1 = input.GetPadState(1);
+
+        Assert.NotNull(pad0);
+        Assert.NotNull(pad1);
+        Assert.True(pad0!.IsDown(GamepadButton.A));
+        Assert.Equal(0.4f, pad0.GetAxis(GamepadAxis.TriggerRight));
+        Assert.False(pad1!.IsDown(GamepadButton.A));
+        Assert.Equal(0.65f, pad1.GetAxis(GamepadAxis.LeftX));
+        Assert.Equal(0, input.LastPadDevice);
+
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.ButtonUp,
+            Name = nameof(GamepadButton.A),
+            PadButton = GamepadButton.A,
+            Device = 0,
+        });
+
+        Assert.False(input.GetPadState(0)!.IsDown(GamepadButton.A));
+    }
+
+    [Fact]
+    public void PadStates_AreIndependentCopies()
+    {
+        var input = new InputService();
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.ButtonDown,
+            Name = nameof(GamepadButton.X),
+            PadButton = GamepadButton.X,
+            Device = 3,
+        });
+
+        var snapshot = input.GetPadStates();
+        Assert.Single(snapshot);
+        Assert.True(snapshot[0].IsDown(GamepadButton.X));
+
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.ButtonUp,
+            Name = nameof(GamepadButton.X),
+            PadButton = GamepadButton.X,
+            Device = 3,
+        });
+
+        Assert.True(snapshot[0].IsDown(GamepadButton.X));
+        Assert.False(input.GetPadState(3)!.IsDown(GamepadButton.X));
+    }
+
     private sealed class ConsumingHandler : IInputHandler
     {
         public bool SawPointer { get; private set; }

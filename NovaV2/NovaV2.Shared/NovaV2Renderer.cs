@@ -1,5 +1,11 @@
 using Godot;
+using V12.Core.Diagnostics;
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Threading.Tasks;
+using V12.Core.Interfaces;
 using V12.Rendering;
+using RendererInfo = V12.Core.Interfaces.Renderer.RendererInfo;
 using GodotEnvironment = Godot.Environment;
 using EngineViewportInfo = V12.Core.Rendering.ViewportInfo;
 using EngineViewportRegistry = V12.Core.Rendering.IViewportRegistry;
@@ -16,7 +22,8 @@ namespace NovaV2.Rendering;
 /// render targets, and a single surface per mesh. Skinning, instancing and
 /// sprite/text nodes are not implemented yet.
 /// </summary>
-public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewportRegistry
+public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, IRendererStatus,
+    EngineViewportRegistry, IRenderCapture, IRendererInspection, IUiPresentation, IPartialTextureUpload
 {
     private sealed class MeshRecord
     {
@@ -30,6 +37,9 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         public Texture2D Texture = null!;
         public TextureColorSpace ColorSpace;
         public RenderTargetHandle? Owner;
+
+        /// <summary>CPU shadow for partial uploads (standalone textures only).</summary>
+        public Image? CpuImage;
     }
 
     private sealed class ShaderRecord
@@ -64,7 +74,46 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
     {
         public MeshInstance3D Node = null!;
         public MeshHandle Mesh;
+        /// <summary>The ArrayMesh instance the node was last pointed at. The
+        /// handle stays the same when a mesh is updated in place, so the handle
+        /// alone cannot tell us the node needs re-pointing.</summary>
+        public ArrayMesh? AppliedMesh;
         public MaterialHandle Material;
+        public Material? OverrideMaterial;
+        public SkinNode? Skin;
+        public NodePath SkeletonPath = new();
+        public System.Numerics.Matrix4x4 World;
+        public bool HasWorld;
+        public bool Initialized;
+        public uint Layers;
+        public bool CastShadow;
+    }
+
+    private sealed class OverrideMaterialRecord
+    {
+        public Material Source = null!;
+        public Material Material = null!;
+        /// <summary>True once the shared material's descriptor has been applied
+        /// to this duplicate. The descriptor is fixed for a given material
+        /// record, so the reset only has to run again when it changes.</summary>
+        public bool Primed;
+        public MaterialDesc AppliedDesc;
+    }
+
+    private sealed class CaptureRequest
+    {
+        public bool WantsPng;
+        public readonly TaskCompletionSource<PngCapture> Png =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<ReadbackResult> Frame =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class InspectionRequest
+    {
+        public long ElementId;
+        public readonly TaskCompletionSource<RendererElementState?> Completion =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class ParticleNode
@@ -95,12 +144,27 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
     private readonly Dictionary<(long Id, StereoEye Eye), Camera3D> _cameras = new();
     private readonly Dictionary<long, Light3D> _lights = new();
     private IReadOnlyList<EngineViewportInfo> _viewports = Array.Empty<EngineViewportInfo>();
+    private readonly List<EngineViewportInfo> _viewportScratch = new();
+    /// <summary>Viewport lookup for one frame, reused so the frame path does not
+    /// allocate a dictionary per frame.</summary>
+    private readonly Dictionary<long, SubViewport> _frameViewportTargets = new();
     private EnvironmentData _currentEnvironment = EnvironmentData.Default;
 
     /// <summary>When true the renderer leaves the view to the XR headset camera
     /// and does not create snapshot cameras.</summary>
     public bool XREnabled { get; set; }
-    private readonly Dictionary<(long Id, int Index), Material> _overrideMaterials = new();
+    private readonly Dictionary<(long Id, int Index), OverrideMaterialRecord> _overrideMaterials = new();
+    private readonly HashSet<(long Id, int Index)> _activeItems = new();
+    private readonly List<(long Id, int Index)> _removeItems = new();
+    private readonly HashSet<long> _activeSkins = new();
+    private readonly List<long> _removeSkins = new();
+    private readonly HashSet<long> _activeLights = new();
+    private readonly List<long> _removeLights = new();
+    private readonly HashSet<long> _activeParticles = new();
+    private readonly List<long> _removeParticles = new();
+    private readonly HashSet<(long Id, StereoEye Eye)> _activeCameras = new();
+    private readonly List<(long Id, StereoEye Eye)> _removeCameras = new();
+    private EnvironmentData? _appliedEnvironment;
     private readonly Dictionary<Guid, uint> _worldBits = new();
     private readonly Dictionary<long, uint> _viewBits = new();
     private uint _nextWorldBit = 1u << 16;
@@ -108,6 +172,11 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
     private const uint UserLayerMask = 0x000000FFu;
     private readonly CanvasLayer _presentLayer;
     private readonly Dictionary<uint, TextureRect> _presentedTargets = new();
+    private RenderTargetHandle? _lastPresentTarget;
+    private UiScaleMode _uiScaleMode = UiScaleMode.Stretch;
+    private float _uiScale = 1f;
+    private readonly ConcurrentQueue<CaptureRequest> _captureRequests = new();
+    private readonly ConcurrentQueue<InspectionRequest> _inspectionRequests = new();
     private readonly List<string> _diagnostics = new();
 
     private readonly Node3D _root;
@@ -115,10 +184,12 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
     private readonly GodotEnvironment _environment;
     private PanoramaSkyMaterial? _panoramaSky;
     private Sky? _sky;
+    private static Texture2D? _whiteTexture;
 
     private DeviceEpoch _epoch = DeviceEpoch.Initial;
     private bool _lost;
     private bool _disposed;
+    private bool _loggedPresent;
     private uint _nextId;
 
     public NovaV2Renderer(Node parent)
@@ -138,6 +209,9 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             Environment = _environment,
         };
         _root.AddChild(_worldEnvironment);
+
+        // Build marker: proves which renderer the device is actually running.
+        GD.Print("[NovaV2] build: primed-emission v4 (cached item materials, reused viewport map, mesh re-point)");
     }
 
     /// <summary>Per-frame view snapshots for editor tools and picking.</summary>
@@ -158,6 +232,40 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         RendererFeature.Particles |
         RendererFeature.Skeletons);
 
+    /// <summary>Backend counters for inspectors and dashboards.</summary>
+    public int GetFPS() => _reportedFps > 0
+        ? _reportedFps
+        : Engine.MaxFps > 0 ? Engine.MaxFps : (int)Engine.GetFramesPerSecond();
+
+    private int _reportedFps;
+
+    /// <summary>
+    /// Playback loop rate reported to tools. Godot's Engine FPS counts rendered
+    /// frames, and a dirty-only host skips most of them, so the runtime measures
+    /// its own tick rate and publishes it here instead.
+    /// </summary>
+    public void ReportFps(int fps) => _reportedFps = Math.Max(0, fps);
+
+    public RendererInfo GetAllInfo()
+    {
+        lock (_lock)
+        {
+            return new RendererInfo(
+                FPS: GetFPS(),
+                CurrentObjectsCount: _items.Count,
+                CurrentTextures: _textures.Count,
+                CurrentMaterials: _materials.Count,
+                CurrentLights: _lights.Count);
+        }
+    }
+
+    public int GetScreenWidth() => DisplayServer.WindowGetSize().X;
+
+    public int GetScreenHeight() => DisplayServer.WindowGetSize().Y;
+
+    /// <summary>Host hint; the runtime owns pointer capture through the host service.</summary>
+    public bool LockMouse { get; set; }
+
     public DeviceEpoch CurrentEpoch
     {
         get { lock (_lock) return _epoch; }
@@ -174,6 +282,8 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     public void Submit(RenderFrameLease frame)
     {
+        using var _zone = V12Profiler.BeginZone("NovaV2Renderer.Submit", V12Profiler.Colors.Renderer);
+
         if (frame is null) throw new ArgumentNullException(nameof(frame));
 
         lock (_lock)
@@ -184,7 +294,9 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
             var renderFrame = frame.Frame;
             ValidateFrameLocked(renderFrame);
-            ApplyFrameLocked(renderFrame);
+            using (V12Profiler.BeginZone("NovaV2Renderer.ApplyFrame", V12Profiler.Colors.Renderer))
+                ApplyFrameLocked(renderFrame);
+            ArmSubmittedTargetsLocked(renderFrame);
         }
 
         frame.Release();
@@ -210,6 +322,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         {
             RequireAvailableLocked();
             RequireLocked(mesh.Value, ResourceKind.Mesh);
+            
             _meshes[mesh.Value.Id].Mesh = GodotInterop.ToArrayMesh(data);
         }
     }
@@ -262,7 +375,34 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
             record.Texture = BuildTextureLocked(data);
             record.ColorSpace = data.ColorSpace;
+            record.CpuImage = null;
             RefreshMaterialsUsingTextureLocked(texture.Value.Id);
+        }
+    }
+
+    public void UpdateTextureRegion(TextureHandle texture, in TextureData data, int x, int y)
+    {
+        lock (_lock)
+        {
+            RequireAvailableLocked();
+            RequireLocked(texture.Value, ResourceKind.Texture);
+
+            var record = _textures[texture.Value.Id];
+            var image = GodotInterop.ToImage(data);
+            if (image is null)
+                RejectLocked($"NovaV2 v1 cannot realize region {data.Width}x{data.Height} {data.Format}.");
+
+            // Godot's C# bindings expose only full-texture updates, so keep a CPU
+            // shadow image, blit the region into it, and re-upload the same RID
+            // (no realloc; bound materials keep the same texture object).
+            var full = record.Owner is null
+                ? (record.CpuImage ??= record.Texture.GetImage())
+                : record.Texture.GetImage();
+            if (full is null)
+                return;
+
+            full.BlitRect(image, new Rect2I(0, 0, data.Width, data.Height), new Vector2I(x, y));
+            RenderingServer.Texture2DUpdate(record.Texture.GetRid(), full, 0);
         }
     }
 
@@ -426,11 +566,29 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
                 Name = $"NovaV2Target_{targetHandle.Id}",
                 Size = new Vector2I(width, height),
                 TransparentBg = desc.Transparent,
-                RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+                RenderTargetUpdateMode = desc.UpdatePolicy == RenderTargetUpdatePolicy.Continuous
+                    ? SubViewport.UpdateMode.Always
+                    : SubViewport.UpdateMode.Disabled,
                 OwnWorld3D = desc.OwnWorld3D,
                 HandleInputLocally = false,
             };
+
+            // An opaque target owns its clear. The editor's UI target uses this
+            // to carry the graphite surface instead of whatever the window
+            // happened to be showing behind a transparent overlay.
+            if (desc.ClearColor.W > 0f)
+                viewport.RenderTargetClearMode = SubViewport.ClearMode.Always;
+
             _root.AddChild(viewport);
+
+            if (desc.ClearColor.W > 0f && viewport.World3D is { } world3d)
+            {
+                world3d.Environment = new Godot.Environment
+                {
+                    BackgroundMode = Godot.Environment.BGMode.Color,
+                    BackgroundColor = GodotInterop.ToGodotColor(desc.ClearColor),
+                };
+            }
 
             _textures[textureHandle.Id] = new TextureRecord
             {
@@ -463,6 +621,15 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             int w = Math.Max(1, width);
             int h = Math.Max(1, height);
             record.Viewport.Size = new Vector2I(w, h);
+            // A resized viewport keeps its old texture contents in the new
+            // allocation until the next draw. Clear on the next submitted frame
+            // so a resize during a splitter drag never shows the previous rect
+            // stretched. OnSubmit targets are re-armed by Submit.
+            record.Viewport.RenderTargetClearMode = SubViewport.ClearMode.Always;
+            record.Viewport.RenderTargetUpdateMode =
+                record.Desc.UpdatePolicy == RenderTargetUpdatePolicy.Continuous
+                    ? SubViewport.UpdateMode.Always
+                    : SubViewport.UpdateMode.Disabled;
             record.Desc = record.Desc with { Width = w, Height = h };
         }
     }
@@ -523,6 +690,58 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
     }
 
     /// <summary>
+    /// How the UI design surface is mapped into the window. Changing this only
+    /// changes the presentation rect; the UI is not re-laid-out.
+    /// </summary>
+    public UiScaleMode ScaleMode
+    {
+        get => _uiScaleMode;
+        set
+        {
+            if (_uiScaleMode == value) return;
+            _uiScaleMode = value;
+            lock (_lock)
+                ApplyPresentScaleModeLocked();
+        }
+    }
+
+    /// <summary>
+    /// Design-surface scale. The host divides its UI surface by this value and
+    /// stretches the result to the window, so 1.25 makes every control larger.
+    /// </summary>
+    public float UiScale
+    {
+        get => _uiScale;
+        set
+        {
+            float scale = Math.Clamp(value, 0.5f, 5f);
+            if (MathF.Abs(scale - _uiScale) < 0.001f) return;
+            _uiScale = scale;
+            UiScaleChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Raised when the UI scale changes; the host resizes its surface.</summary>
+    public event Action? UiScaleChanged;
+
+    private void ApplyPresentScaleModeLocked()
+    {
+        var mode = _uiScaleMode switch
+        {
+            UiScaleMode.DesignSizeCentered => TextureRect.StretchModeEnum.KeepCentered,
+            UiScaleMode.KeepAspect => TextureRect.StretchModeEnum.KeepAspect,
+            UiScaleMode.KeepAspectCentered => TextureRect.StretchModeEnum.KeepAspectCentered,
+            _ => TextureRect.StretchModeEnum.Scale,
+        };
+
+        foreach (var rect in _presentedTargets.Values)
+        {
+            if (GodotObject.IsInstanceValid(rect))
+                rect.StretchMode = mode;
+        }
+    }
+
+    /// <summary>
     /// Presents a render target as a full-screen overlay. This is Nova-specific
     /// presentation plumbing used for the screen-space UI viewport.
     /// </summary>
@@ -532,6 +751,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         {
             RequireAvailableLocked();
             RequireLocked(target.Value, ResourceKind.RenderTarget);
+            _lastPresentTarget = target;
 
             var record = _targets[target.Value.Id];
             if (!_presentedTargets.TryGetValue(target.Value.Id, out var rect) ||
@@ -542,15 +762,32 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
                     Name = $"NovaV2Present_{target.Value.Id}",
                     MouseFilter = Control.MouseFilterEnum.Ignore,
                     ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-                    StretchMode = TextureRect.StretchModeEnum.Scale,
                 };
                 _presentLayer.AddChild(rect);
                 _presentedTargets[target.Value.Id] = rect;
             }
 
+            // Only the current target may be on screen. A stale quad left from a
+            // previous target renders over the new frame and reads as the old
+            // layout doubled at the old size.
+            foreach (var other in _presentedTargets)
+            {
+                if (other.Key == target.Value.Id) continue;
+                if (GodotObject.IsInstanceValid(other.Value))
+                    other.Value.Visible = false;
+            }
+
             rect.Texture = record.Viewport.GetTexture();
             rect.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             rect.Visible = true;
+            ApplyPresentScaleModeLocked();
+
+            if (!_loggedPresent)
+            {
+                _loggedPresent = true;
+                GD.Print($"[NovaV2] Present UI target {record.Viewport.Size} " +
+                         $"texture={(rect.Texture is not null)}");
+            }
         }
     }
 
@@ -598,6 +835,345 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         }
     }
 
+    // ── Screenshot and applied-state inspection ─────────────────────────────
+
+    public ValueTask<ReadbackResult> CaptureFrameAsync(CancellationToken cancellationToken = default)
+    {
+        var request = new CaptureRequest { WantsPng = false };
+        RegisterCancellation(request, cancellationToken);
+        _captureRequests.Enqueue(request);
+        return new ValueTask<ReadbackResult>(request.Frame.Task);
+    }
+
+    public ValueTask<PngCapture> CapturePngAsync(CancellationToken cancellationToken = default)
+    {
+        var request = new CaptureRequest { WantsPng = true };
+        RegisterCancellation(request, cancellationToken);
+        _captureRequests.Enqueue(request);
+        return new ValueTask<PngCapture>(request.Png.Task);
+    }
+
+    /// <summary>
+    /// Drain screenshot and applied-state requests. Called on the Godot main
+    /// thread by the host; renderer APIs are not safe to touch from the probe's
+    /// HTTP threads.
+    /// </summary>
+    public void ProcessDebugRequests()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                FailPendingRequestsLocked("The renderer has been disposed.");
+                return;
+            }
+
+            ProcessCaptureRequestsLocked();
+            ProcessInspectionRequestsLocked();
+        }
+    }
+
+    private static void RegisterCancellation(CaptureRequest request, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled) return;
+        cancellationToken.Register(() =>
+        {
+            request.Png.TrySetCanceled(cancellationToken);
+            request.Frame.TrySetCanceled(cancellationToken);
+        });
+    }
+
+    private void ProcessCaptureRequestsLocked()
+    {
+        while (_captureRequests.TryDequeue(out var request))
+        {
+            try
+            {
+                Image? image = ReadFrameImageLocked();
+                if (image is null)
+                {
+                    request.Png.TrySetResult(new PngCapture(
+                        false, null, 0, 0, false,
+                        "There is no rendered frame to capture."));
+                    request.Frame.TrySetResult(new ReadbackResult(
+                        false, 0, 0, TextureFormat.Rgba8Unorm, ReadOnlyMemory<byte>.Empty,
+                        "There is no rendered frame to capture."));
+                    continue;
+                }
+
+                try
+                {
+                    int width = image.GetWidth();
+                    int height = image.GetHeight();
+
+                    if (request.WantsPng)
+                    {
+                        bool blank = IsBlankFrame(image);
+                        request.Png.TrySetResult(new PngCapture(
+                            true, image.SavePngToBuffer(), width, height, blank));
+                        request.Frame.TrySetResult(new ReadbackResult(
+                            true, width, height, TextureFormat.Rgba8Unorm,
+                            ReadOnlyMemory<byte>.Empty));
+                    }
+                    else
+                    {
+                        request.Frame.TrySetResult(new ReadbackResult(
+                            true, width, height, TextureFormat.Rgba8Unorm,
+                            image.GetData()));
+                        request.Png.TrySetResult(new PngCapture(
+                            false, null, width, height, false, "Raw capture was requested."));
+                    }
+                }
+                finally
+                {
+                    image.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                request.Png.TrySetException(ex);
+                request.Frame.TrySetException(ex);
+            }
+        }
+    }
+
+    private void ProcessInspectionRequestsLocked()
+    {
+        while (_inspectionRequests.TryDequeue(out var request))
+        {
+            try { request.Completion.TrySetResult(BuildElementStateLocked(request.ElementId)); }
+            catch (Exception ex) { request.Completion.TrySetException(ex); }
+        }
+    }
+
+    private void FailPendingRequestsLocked(string detail)
+    {
+        while (_captureRequests.TryDequeue(out var capture))
+        {
+            capture.Png.TrySetResult(new PngCapture(false, null, 0, 0, false, detail));
+            capture.Frame.TrySetResult(new ReadbackResult(
+                false, 0, 0, TextureFormat.Rgba8Unorm, ReadOnlyMemory<byte>.Empty, detail));
+        }
+
+        while (_inspectionRequests.TryDequeue(out var inspection))
+            inspection.Completion.TrySetResult(null);
+    }
+
+    public ValueTask<RendererElementState?> InspectElementAsync(
+        long elementId,
+        CancellationToken cancellationToken = default)
+    {
+        var request = new InspectionRequest { ElementId = elementId };
+        if (cancellationToken.CanBeCanceled)
+            cancellationToken.Register(() => request.Completion.TrySetCanceled(cancellationToken));
+
+        _inspectionRequests.Enqueue(request);
+        return new ValueTask<RendererElementState?>(request.Completion.Task);
+    }
+
+    private RendererElementState? BuildElementStateLocked(long elementId)
+    {
+        if (_disposed || _lost) return null;
+
+        ItemNode? found = null;
+        foreach (var pair in _items)
+        {
+            if (pair.Key.Id != elementId) continue;
+            found = pair.Value;
+            break;
+        }
+
+        if (found is not null)
+        {
+            var node = found.Node;
+            Material? material = found.OverrideMaterial;
+            if (material is null
+                && found.Material.Value.Id != 0
+                && _materials.TryGetValue(found.Material.Value.Id, out var record))
+            {
+                material = record.Material;
+            }
+
+            return new RendererElementState(
+                elementId,
+                "NovaV2",
+                node.Name,
+                node.GetPath().ToString(),
+                node.Visible,
+                ToNumerics(node.GlobalTransform),
+                string.IsNullOrEmpty(node.Mesh?.ResourceName) ? node.Mesh?.GetClass() : node.Mesh.ResourceName,
+                MaterialName(material),
+                ShaderName(material),
+                DescribeMaterial(material));
+        }
+
+        if (_lights.TryGetValue(elementId, out var light))
+        {
+            return new RendererElementState(
+                elementId, "NovaV2", light.Name, light.GetPath().ToString(),
+                light.Visible, ToNumerics(light.GlobalTransform));
+        }
+
+        if (_particles.TryGetValue(elementId, out var particles))
+        {
+            return new RendererElementState(
+                elementId, "NovaV2", particles.Node.Name, particles.Node.GetPath().ToString(),
+                particles.Node.Visible, ToNumerics(particles.Node.GlobalTransform));
+        }
+
+        if (_skins.TryGetValue(elementId, out var skin))
+        {
+            return new RendererElementState(
+                elementId, "NovaV2", skin.Root.Name, skin.Root.GetPath().ToString(),
+                skin.Root.Visible, ToNumerics(skin.Root.GlobalTransform));
+        }
+
+        return null;
+    }
+
+    private Image? ReadFrameImageLocked()
+    {
+        if (_disposed || _lost) return null;
+
+        // Capture the composed window, not the UI-only present target. The UI
+        // target is an overlay SubViewport: reading it alone produces a mostly
+        // transparent PNG even though the game is visible behind it.
+        Image? image = _root.GetViewport()?.GetTexture()?.GetImage();
+
+        if (image is null && _lastPresentTarget is { } target
+            && _targets.TryGetValue(target.Value.Id, out var record))
+        {
+            image = record.Viewport.GetTexture()?.GetImage();
+        }
+
+        if (image is null) return null;
+
+        if (image.IsCompressed())
+            image.Decompress();
+        if (image.GetFormat() != Image.Format.Rgba8)
+            image.Convert(Image.Format.Rgba8);
+
+        return image;
+    }
+
+    /// <summary>Cheap blank check on a sampled grid: uniform colour or fully
+    /// transparent means the screenshot is not useful.</summary>
+    private static bool IsBlankFrame(Image image)
+    {
+        byte[] pixels = image.GetData();
+        int width = image.GetWidth();
+        int height = image.GetHeight();
+        if (width <= 0 || height <= 0 || pixels.Length < 4) return true;
+
+        int totalPixels = width * height;
+        int stepPixels = 1;
+        byte firstR = 0, firstG = 0, firstB = 0, firstA = 0;
+        bool first = true;
+        bool allTransparent = true;
+
+        for (int pixel = 0; pixel < totalPixels; pixel += stepPixels)
+        {
+            int index = pixel * 4;
+            if (index + 3 >= pixels.Length) break;
+
+            byte r = pixels[index];
+            byte g = pixels[index + 1];
+            byte b = pixels[index + 2];
+            byte a = pixels[index + 3];
+
+            if (a != 0) allTransparent = false;
+
+            if (first)
+            {
+                firstR = r; firstG = g; firstB = b; firstA = a;
+                first = false;
+            }
+            else if (r != firstR || g != firstG || b != firstB || a != firstA)
+            {
+                return false;
+            }
+        }
+
+        return first || allTransparent;
+    }
+
+    private static System.Numerics.Matrix4x4 ToNumerics(Transform3D transform)
+        => new(
+            transform.Basis.X.X, transform.Basis.Y.X, transform.Basis.Z.X, transform.Origin.X,
+            transform.Basis.X.Y, transform.Basis.Y.Y, transform.Basis.Z.Y, transform.Origin.Y,
+            transform.Basis.X.Z, transform.Basis.Y.Z, transform.Basis.Z.Z, transform.Origin.Z,
+            0f, 0f, 0f, 1f);
+
+    private static string? MaterialName(Material? material)
+    {
+        if (material is null) return null;
+        return string.IsNullOrEmpty(material.ResourceName) ? material.GetClass() : material.ResourceName;
+    }
+
+    private static string? ShaderName(Material? material)
+    {
+        if (material is not ShaderMaterial { Shader: { } shader }) return null;
+        if (!string.IsNullOrEmpty(shader.ResourcePath)) return shader.ResourcePath;
+        return string.IsNullOrEmpty(shader.ResourceName) ? shader.GetClass() : shader.ResourceName;
+    }
+
+    private static Dictionary<string, string> DescribeMaterial(Material? material)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (material is null) return values;
+
+        values["Type"] = material.GetClass();
+
+        if (material is StandardMaterial3D standard)
+        {
+            values["AlbedoColor"] = standard.AlbedoColor.ToHtml();
+            values["Metallic"] = standard.Metallic.ToString("0.###", CultureInfo.InvariantCulture);
+            values["Roughness"] = standard.Roughness.ToString("0.###", CultureInfo.InvariantCulture);
+            values["Transparency"] = standard.Transparency.ToString();
+            values["BlendMode"] = standard.BlendMode.ToString();
+            values["ShadingMode"] = standard.ShadingMode.ToString();
+            values["CullMode"] = standard.CullMode.ToString();
+
+            // Emission details matter when a material looks wrong (a rainbow
+            // crate is usually an emission texture combined with the wrong
+            // operator). Textures report "<none>" so the field is always present.
+            values["EmissionEnabled"] = standard.EmissionEnabled.ToString();
+            values["Emission"] = standard.Emission.ToHtml();
+            values["EmissionEnergy"] = standard.EmissionEnergyMultiplier
+                .ToString("0.###", CultureInfo.InvariantCulture);
+            values["EmissionOperator"] = standard.EmissionOperator.ToString();
+            values["EmissionTexture"] = DescribeTexture(standard.EmissionTexture);
+
+            AddTexture(values, "AlbedoTexture", standard.AlbedoTexture);
+            AddTexture(values, "NormalTexture", standard.NormalTexture);
+            AddTexture(values, "MetallicTexture", standard.MetallicTexture);
+            AddTexture(values, "RoughnessTexture", standard.RoughnessTexture);
+        }
+        else if (material is ShaderMaterial shader)
+        {
+            values["Shader"] = ShaderName(shader) ?? "";
+        }
+
+        return values;
+    }
+
+    private static void AddTexture(Dictionary<string, string> values, string key, Texture2D? texture)
+    {
+        if (texture is null) return;
+        values[key] = string.IsNullOrEmpty(texture.ResourcePath)
+            ? texture.ResourceName
+            : texture.ResourcePath;
+    }
+
+    private static string DescribeTexture(Texture2D? texture)
+    {
+        if (texture is null) return "<none>";
+        string name = string.IsNullOrEmpty(texture.ResourcePath)
+            ? texture.ResourceName
+            : texture.ResourcePath;
+        return string.IsNullOrEmpty(name) ? "<inline>" : name;
+    }
+
     // ── Device lifecycle ────────────────────────────────────────────────────
 
     public void LoseDevice()
@@ -633,6 +1209,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         {
             if (_disposed) return;
             _disposed = true;
+            FailPendingRequestsLocked("The renderer has been disposed.");
             ClearResourcesLocked();
             _root.QueueFree();
         }
@@ -642,7 +1219,8 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     private void ApplyFrameLocked(in RenderFrame frame)
     {
-        var viewportTargets = new Dictionary<long, SubViewport>();
+        var viewportTargets = _frameViewportTargets;
+        viewportTargets.Clear();
         _currentEnvironment = frame.Environment ?? EnvironmentData.Default;
         ApplyViewsLocked(frame, viewportTargets);
         ApplySkinsLocked(frame);
@@ -650,6 +1228,34 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         ApplyParticlesLocked(frame);
         ApplyLightsLocked(frame);
         ApplyEnvironmentLocked(_currentEnvironment);
+    }
+
+    /// <summary>
+    /// Re-arms the targets used by this submission. OnSubmit targets render one
+    /// frame and then stop, so an idle host does not keep hidden viewports or the
+    /// UI alive. Continuous targets stay on Always and are skipped here.
+    /// </summary>
+    private void ArmSubmittedTargetsLocked(in RenderFrame frame)
+    {
+        foreach (var view in frame.Views.Span)
+        {
+            if (view.Target is { } target)
+                ArmTargetLocked(target);
+        }
+
+        if (frame.PresentTarget is { } present)
+            ArmTargetLocked(present);
+    }
+
+    private void ArmTargetLocked(RenderTargetHandle handle)
+    {
+        if (!_targets.TryGetValue(handle.Value.Id, out var record))
+            return;
+
+        record.Viewport.RenderTargetUpdateMode =
+            record.Desc.UpdatePolicy == RenderTargetUpdatePolicy.Continuous
+                ? SubViewport.UpdateMode.Always
+                : SubViewport.UpdateMode.Once;
     }
 
     private uint WorldBit(Guid worldId)
@@ -708,13 +1314,13 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             return;
         }
 
-        var active = new HashSet<(long, StereoEye)>();
-        var viewportInfos = new List<EngineViewportInfo>();
+        _activeCameras.Clear();
+        _viewportScratch.Clear();
 
         foreach (var view in frame.Views.Span)
         {
             var key = (view.Id, view.Eye);
-            active.Add(key);
+            _activeCameras.Add(key);
 
             if (!_cameras.TryGetValue(key, out var camera) || !GodotObject.IsInstanceValid(camera))
             {
@@ -753,7 +1359,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
             if (view.Id > 0)
             {
-                viewportInfos.Add(new EngineViewportInfo(
+                _viewportScratch.Add(new EngineViewportInfo(
                     view.Id,
                     view.Viewport.X,
                     view.Viewport.Y,
@@ -769,11 +1375,17 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             }
         }
 
-        _viewports = viewportInfos;
+        _viewports = _viewportScratch;
 
-        foreach (var key in _cameras.Keys.ToArray())
+        _removeCameras.Clear();
+        foreach (var key in _cameras.Keys)
         {
-            if (active.Contains(key)) continue;
+            if (!_activeCameras.Contains(key))
+                _removeCameras.Add(key);
+        }
+
+        foreach (var key in _removeCameras)
+        {
             var camera = _cameras[key];
             if (GodotObject.IsInstanceValid(camera))
                 camera.QueueFree();
@@ -783,14 +1395,14 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     private void ApplySkinsLocked(in RenderFrame frame)
     {
-        var active = new HashSet<long>();
+        _activeSkins.Clear();
 
         foreach (var skin in frame.Skins.Span)
         {
             if (!skin.Active || skin.BoneCount <= 0)
                 continue;
 
-            active.Add(skin.ElementId);
+            _activeSkins.Add(skin.ElementId);
 
             if (!_skins.TryGetValue(skin.ElementId, out var record) ||
                 !GodotObject.IsInstanceValid(record.Root) ||
@@ -823,11 +1435,15 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             record.Skeleton.ForceUpdateAllBoneTransforms();
         }
 
-        foreach (long id in _skins.Keys.ToArray())
+        _removeSkins.Clear();
+        foreach (long id in _skins.Keys)
         {
-            if (active.Contains(id))
-                continue;
+            if (!_activeSkins.Contains(id))
+                _removeSkins.Add(id);
+        }
 
+        foreach (long id in _removeSkins)
+        {
             var record = _skins[id];
             if (GodotObject.IsInstanceValid(record.Root))
                 record.Root.QueueFree();
@@ -874,7 +1490,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     private void ApplyItemsLocked(in RenderFrame frame, IReadOnlyDictionary<long, SubViewport> viewportTargets)
     {
-        var active = new HashSet<(long, int)>();
+        _activeItems.Clear();
 
         for (int i = 0; i < frame.Items.Length; i++)
         {
@@ -883,7 +1499,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
                 continue;
 
             var key = (item.ElementId, i);
-            active.Add(key);
+            _activeItems.Add(key);
 
             if (!_items.TryGetValue(key, out var node) || !GodotObject.IsInstanceValid(node.Node))
             {
@@ -915,53 +1531,142 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             var mesh = _meshes[item.Mesh.Value.Id];
             var material = _materials[item.Material.Value.Id];
 
-            node.Mesh = item.Mesh;
+            if (!node.Initialized || node.Mesh != item.Mesh || !ReferenceEquals(node.AppliedMesh, mesh.Mesh))
+            {
+                node.Mesh = item.Mesh;
+                node.AppliedMesh = mesh.Mesh;
+                node.Node.Mesh = mesh.Mesh;
+            }
+
             node.Material = item.Material;
-            node.Node.Mesh = mesh.Mesh;
-            node.Node.Layers = uiItem
+
+            uint layers = uiItem
                 ? (item.LayerMask == 0 ? uint.MaxValue : item.LayerMask)
                 : ItemLayers(item.WorldId, item.LayerMask, item.ViewId);
-            node.Node.Visible = true;
-            node.Node.CastShadow = material.Desc.CastShadows
-                ? GeometryInstance3D.ShadowCastingSetting.On
-                : GeometryInstance3D.ShadowCastingSetting.Off;
+            if (!node.Initialized || node.Layers != layers)
+            {
+                node.Layers = layers;
+                node.Node.Layers = layers;
+            }
+
+            bool castShadow = material.Desc.CastShadows;
+            if (!node.Initialized || node.CastShadow != castShadow)
+            {
+                node.CastShadow = castShadow;
+                node.Node.CastShadow = castShadow
+                    ? GeometryInstance3D.ShadowCastingSetting.On
+                    : GeometryInstance3D.ShadowCastingSetting.Off;
+            }
 
             if (skinNode is not null)
             {
                 // The skin root carries the element world; the mesh sits under it
                 // at identity so Godot's bone matrices and mesh share one space.
-                node.Node.Transform = Transform3D.Identity;
-                node.Node.Skeleton = node.Node.GetPathTo(skinNode.Skeleton);
-                node.Node.Skin = skinNode.Skin;
+                if (!ReferenceEquals(node.Skin, skinNode))
+                {
+                    node.Skin = skinNode;
+                    node.SkeletonPath = node.Node.GetPathTo(skinNode.Skeleton);
+                    node.Node.Transform = Transform3D.Identity;
+                    node.Node.Skeleton = node.SkeletonPath;
+                    node.Node.Skin = skinNode.Skin;
+                }
             }
             else
             {
-                node.Node.GlobalTransform = GodotInterop.ToTransform(item.World);
-                node.Node.Skeleton = new NodePath();
-                node.Node.Skin = null;
+                if (node.Skin is not null)
+                {
+                    node.Skin = null;
+                    node.Node.Skeleton = new NodePath();
+                    node.Node.Skin = null;
+                    node.HasWorld = false;
+                }
+
+                if (!node.HasWorld || !node.World.Equals(item.World))
+                {
+                    node.World = item.World;
+                    node.HasWorld = true;
+                    node.Node.GlobalTransform = GodotInterop.ToTransform(item.World);
+                }
             }
 
             if (item.OverridesIndex >= 0)
             {
                 var overrides = frame.DrawOverrides.Span[item.OverridesIndex];
-                var overrideMaterial = BuildOverrideMaterialLocked(material);
+
+                // Per-draw values (albedo, UV offset/scale, emission) change every
+                // frame for moving lights and tinted props. Duplicating the
+                // shared Godot material for each item every frame allocated a
+                // new resource per object per frame; keep one duplicate per item
+                // and only reapply its values.
+                if (!_overrideMaterials.TryGetValue(key, out var overrideRecord) ||
+                    !ReferenceEquals(overrideRecord.Source, material.Material))
+                {
+                    overrideRecord = new OverrideMaterialRecord
+                    {
+                        Source = material.Material,
+                        Material = (Material)material.Material.Duplicate(),
+                    };
+                    PrimeEmission(overrideRecord.Material);
+                    _overrideMaterials[key] = overrideRecord;
+                }
+
+                // The descriptor of a shared material never changes once it is
+                // cached (the cache key covers every field in it), so the full
+                // reset only has to run when the duplicate is created or the
+                // source is swapped. This used to run for every item every
+                // frame: ~30 material property writes per item per frame, which
+                // on mobile is a large slice of the frame budget.
+                if (!overrideRecord.Primed || overrideRecord.AppliedDesc != material.Desc)
+                {
+                    ApplyMaterialLocked(
+                        overrideRecord.Material,
+                        material.Shader,
+                        material.Desc,
+                        material.Parameters,
+                        material.Textures);
+                    overrideRecord.AppliedDesc = material.Desc;
+                    overrideRecord.Primed = true;
+                }
+
                 ApplyOverridesLocked(
-                    overrideMaterial,
+                    overrideRecord.Material,
                     _shaders[material.Shader.Value.Id],
                     overrides.Values.Span);
-                _overrideMaterials[key] = overrideMaterial;
-                node.Node.MaterialOverride = overrideMaterial;
+
+                // With the reset no longer running every frame, an override slot
+                // that disappears this frame has to be put back to its neutral
+                // value here, or the last value sticks (an aim highlight would
+                // never switch off).
+                if (overrideRecord.Material is StandardMaterial3D standardOverride)
+                    NeutraliseAbsentOverrides(standardOverride, overrides.Values.Span);
+
+                if (!ReferenceEquals(node.Node.MaterialOverride, overrideRecord.Material))
+                    node.Node.MaterialOverride = overrideRecord.Material;
+                node.OverrideMaterial = overrideRecord.Material;
             }
             else
             {
                 _overrideMaterials.Remove(key);
-                node.Node.MaterialOverride = material.Material;
+                if (node.OverrideMaterial is not null ||
+                    !ReferenceEquals(node.Node.MaterialOverride, material.Material))
+                {
+                    node.OverrideMaterial = null;
+                    node.Node.MaterialOverride = material.Material;
+                }
             }
+
+            node.Initialized = true;
         }
 
-        foreach (var key in _items.Keys.ToArray())
+        _removeItems.Clear();
+        foreach (var key in _items.Keys)
         {
-            if (active.Contains(key)) continue;
+            if (!_activeItems.Contains(key))
+                _removeItems.Add(key);
+        }
+
+        foreach (var key in _removeItems)
+        {
             var item = _items[key];
             if (GodotObject.IsInstanceValid(item.Node))
                 item.Node.QueueFree();
@@ -972,14 +1677,14 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     private void ApplyParticlesLocked(in RenderFrame frame)
     {
-        var active = new HashSet<long>();
+        _activeParticles.Clear();
 
         foreach (var particle in frame.Particles.Span)
         {
             if (!particle.Active)
                 continue;
 
-            active.Add(particle.ElementId);
+            _activeParticles.Add(particle.ElementId);
 
             if (!_particles.TryGetValue(particle.ElementId, out var record) ||
                 !GodotObject.IsInstanceValid(record.Node))
@@ -1065,16 +1770,18 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             processMaterial.InitialVelocityMin = Math.Max(0f, particle.SpeedMin);
             processMaterial.InitialVelocityMax = Math.Max(particle.SpeedMin, particle.SpeedMax);
             processMaterial.Gravity = new Vector3(0f, -particle.Gravity, 0f);
-            processMaterial.Color = new Color(
-                particle.Color.X,
-                particle.Color.Y,
-                particle.Color.Z,
-                particle.Color.W);
+            processMaterial.Color = GodotInterop.ToGodotColor(particle.Color);
         }
 
-        foreach (var id in _particles.Keys.ToArray())
+        _removeParticles.Clear();
+        foreach (var id in _particles.Keys)
         {
-            if (active.Contains(id)) continue;
+            if (!_activeParticles.Contains(id))
+                _removeParticles.Add(id);
+        }
+
+        foreach (var id in _removeParticles)
+        {
             var record = _particles[id];
             if (GodotObject.IsInstanceValid(record.Node))
                 record.Node.QueueFree();
@@ -1084,14 +1791,14 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     private void ApplyLightsLocked(in RenderFrame frame)
     {
-        var active = new HashSet<long>();
+        _activeLights.Clear();
 
         foreach (var light in frame.Lights.Span)
         {
             if (!light.Active)
                 continue;
 
-            active.Add(light.ElementId);
+            _activeLights.Add(light.ElementId);
 
             _lights.TryGetValue(light.ElementId, out var node);
             if (node is not null && (!GodotObject.IsInstanceValid(node) || !MatchesLightKind(node, light.Kind)))
@@ -1150,9 +1857,15 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             }
         }
 
-        foreach (var id in _lights.Keys.ToArray())
+        _removeLights.Clear();
+        foreach (var id in _lights.Keys)
         {
-            if (active.Contains(id)) continue;
+            if (!_activeLights.Contains(id))
+                _removeLights.Add(id);
+        }
+
+        foreach (var id in _removeLights)
+        {
             var node = _lights[id];
             if (GodotObject.IsInstanceValid(node))
                 node.QueueFree();
@@ -1162,6 +1875,13 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
 
     private void ApplyEnvironmentLocked(EnvironmentData data)
     {
+        // The environment is a value record and rarely changes. Setting every
+        // Godot environment property every rendered frame was measurable on
+        // mobile, especially in XR where a frame is submitted continuously.
+        if (_appliedEnvironment is { } applied && applied.Equals(data))
+            return;
+
+        _appliedEnvironment = data;
         var sky = data.Sky;
 
         if (sky.SkyboxEnabled && sky.Skybox is { } skyboxHandle)
@@ -1260,6 +1980,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         }
 
         _environment.VolumetricFogEnabled = fog.VolumetricEnabled;
+        _environment.VolumetricFogAlbedo = GodotInterop.ToGodotColor(fog.Color);
         _environment.VolumetricFogDensity = Math.Max(0f, fog.VolumetricDensity);
         _environment.VolumetricFogAnisotropy = Math.Clamp(fog.VolumetricAnisotropy, -1f, 1f);
         _environment.VolumetricFogLength = Math.Max(0f, fog.VolumetricLength);
@@ -1294,12 +2015,22 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
     {
         bool lit = desc.Lit && shaderRecord.Program.BuiltIn != BuiltInShader.Unlit;
 
+        // Emission is sticky on a material once it has been bound. Turning
+        // EmissionEnabled/EmissionTexture off and on again rebuilds the Godot
+        // shader variant, and the PowerVR on the Pixel 10 then draws garbage
+        // from the freshly bound emission sampler for a frame or two (the
+        // rainbow crate). Keeping the variant alive and switching the tint off
+        // by zeroing the energy renders the same without ever toggling.
+        bool keepEmission = material.EmissionEnabled && material.EmissionTexture is not null;
+
         material.AlbedoColor = Colors.White;
         material.Metallic = 0f;
         material.Roughness = 1f;
-        material.EmissionEnabled = false;
+        material.EmissionEnabled = keepEmission;
         material.Emission = Colors.Black;
-        material.EmissionEnergyMultiplier = 1f;
+        material.EmissionEnergyMultiplier = 0f;
+        if (keepEmission)
+            material.EmissionOperator = BaseMaterial3D.EmissionOperatorEnum.Multiply;
         material.AOEnabled = false;
         material.MetallicSpecular = 0.5f;
         material.NormalScale = 1f;
@@ -1319,7 +2050,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         material.MetallicTextureChannel = BaseMaterial3D.TextureChannel.Blue;
         material.RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Green;
         material.AOTexture = null;
-        material.EmissionTexture = null;
+        material.EmissionTexture = keepEmission ? WhiteTexture : null;
 
         material.ShadingMode = lit
             ? BaseMaterial3D.ShadingModeEnum.PerPixel
@@ -1332,9 +2063,12 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             _ => BaseMaterial3D.CullModeEnum.Back,
         };
 
-        material.Transparency = desc.Blend == BlendMode.Opaque
-            ? BaseMaterial3D.TransparencyEnum.Disabled
-            : BaseMaterial3D.TransparencyEnum.Alpha;
+        material.Transparency = desc.Blend switch
+        {
+            BlendMode.Opaque => BaseMaterial3D.TransparencyEnum.Disabled,
+            BlendMode.Cutout => BaseMaterial3D.TransparencyEnum.AlphaScissor,
+            _ => BaseMaterial3D.TransparencyEnum.Alpha,
+        };
         material.BlendMode = desc.Blend switch
         {
             BlendMode.Additive => BaseMaterial3D.BlendModeEnum.Add,
@@ -1348,6 +2082,13 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
             : BaseMaterial3D.DepthDrawModeEnum.Disabled;
         material.DisableReceiveShadows = !desc.ReceiveShadows;
         material.VertexColorUseAsAlbedo = desc.VertexColors;
+        material.BillboardMode = desc.Billboard switch
+        {
+            BillboardMode.Enabled => BaseMaterial3D.BillboardModeEnum.Enabled,
+            BillboardMode.YAxis => BaseMaterial3D.BillboardModeEnum.FixedY,
+            _ => BaseMaterial3D.BillboardModeEnum.Disabled,
+        };
+        material.BillboardKeepScale = false;
 
         for (int index = 0; index < parameters.Length; index++)
             ApplyMaterialValueLocked(material, index, parameters[index]);
@@ -1508,6 +2249,106 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         }
     }
 
+    /// <summary>
+    /// A 1x1 white texture used when emission is enabled without an emission
+    /// map. Some mobile drivers sample an unbound emission sampler and return
+    /// garbage (the rainbow face); binding white keeps the emission uniform.
+    /// </summary>
+    private static Texture2D WhiteTexture
+    {
+        get
+        {
+            if (_whiteTexture is null || !GodotObject.IsInstanceValid(_whiteTexture))
+            {
+                var image = Image.CreateEmpty(1, 1, false, Image.Format.Rgba8);
+                image.Fill(Colors.White);
+
+                _whiteTexture = ImageTexture.CreateFromImage(image);
+            }
+
+            return _whiteTexture;
+        }
+    }
+
+    /// <summary>
+    /// Give a fresh per-item override material its emission state up front:
+    /// white sampler bound, Multiply, energy 0 (off). The first highlight of a
+    /// session then only changes colour and energy instead of building the
+    /// emission variant for the first time, which is what the Pixel 10's
+    /// PowerVR draws as the rainbow face. Grabbable props cannot be told apart
+    /// at material creation - MaterialDesc carries no gameplay role - so this
+    /// covers the one kind of material that can ever take an emission override.
+    /// </summary>
+    private static void PrimeEmission(Material material)
+    {
+        if (material is not StandardMaterial3D standard)
+            return;
+
+        standard.EmissionEnabled = true;
+        standard.EmissionTexture = WhiteTexture;
+        standard.EmissionOperator = BaseMaterial3D.EmissionOperatorEnum.Multiply;
+        standard.Emission = Colors.Black;
+        standard.EmissionEnergyMultiplier = 0f;
+    }
+
+    /// <summary>
+    /// Puts every per-draw slot this frame did not carry back to the value the
+    /// material descriptor would give it. The full material reset used to do
+    /// this every frame; now it only runs when a duplicate is created, so a
+    /// slot that disappears has to be neutralised here or its last value sticks
+    /// (an aim highlight would never switch off after looking away).
+    /// </summary>
+    private static void NeutraliseAbsentOverrides(StandardMaterial3D material, ReadOnlySpan<DrawOverride> overrides)
+    {
+        bool albedo = false, uvOffset = false, uvScale = false;
+        bool emissive = false, emissiveEnergy = false;
+        bool occlusion = false, specular = false, normalScale = false, alphaCutoff = false;
+        bool triplanar = false, triplanarWorld = false, triplanarSharpness = false;
+
+        foreach (var item in overrides)
+        {
+            switch (item.ParameterIndex)
+            {
+                case BuiltInMaterialParameters.Albedo: albedo = true; break;
+                case BuiltInMaterialParameters.UvOffset: uvOffset = true; break;
+                case BuiltInMaterialParameters.UvScale: uvScale = true; break;
+                case BuiltInMaterialParameters.Emissive: emissive = true; break;
+                case BuiltInMaterialParameters.EmissiveEnergy: emissiveEnergy = true; break;
+                case BuiltInMaterialParameters.AmbientOcclusion: occlusion = true; break;
+                case BuiltInMaterialParameters.Specular: specular = true; break;
+                case BuiltInMaterialParameters.NormalScale: normalScale = true; break;
+                case BuiltInMaterialParameters.AlphaCutoff: alphaCutoff = true; break;
+                case BuiltInMaterialParameters.Triplanar: triplanar = true; break;
+                case BuiltInMaterialParameters.TriplanarWorld: triplanarWorld = true; break;
+                case BuiltInMaterialParameters.TriplanarSharpness: triplanarSharpness = true; break;
+            }
+        }
+
+        if (!albedo)
+            material.AlbedoColor = Colors.White;
+        if (!uvOffset)
+            material.Uv1Offset = Godot.Vector3.Zero;
+        if (!uvScale)
+            material.Uv1Scale = Godot.Vector3.One;
+        // Emission stays enabled on purpose (sticky variant); zero is "off".
+        if (!emissive || !emissiveEnergy)
+            material.EmissionEnergyMultiplier = 0f;
+        if (!occlusion)
+            material.AOEnabled = false;
+        if (!specular)
+            material.MetallicSpecular = 0.5f;
+        if (!normalScale)
+            material.NormalScale = 1f;
+        if (!alphaCutoff)
+            material.AlphaScissorThreshold = 0.5f;
+        if (!triplanar)
+            material.Uv1Triplanar = false;
+        if (!triplanarWorld)
+            material.Uv1WorldTriplanar = false;
+        if (!triplanarSharpness)
+            material.Uv1TriplanarSharpness = 1f;
+    }
+
     private void ApplyMaterialValueLocked(StandardMaterial3D material, int index, in MaterialValue value)
     {
         if (value.Kind == MaterialValueKind.None)
@@ -1539,6 +2380,13 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
                 if (value.Kind is MaterialValueKind.Vector3 or MaterialValueKind.Vector4)
                 {
                     material.EmissionEnabled = true;
+                    // Always keep a sampler bound: an unbound emission sampler is
+                    // what the Pixel 10's PowerVR turns into garbage.
+                    material.EmissionTexture ??= WhiteTexture;
+                    // Multiply, not Add: Add is only correct when the tint is the
+                    // highlight itself; Multiply keeps the surface's own albedo
+                    // in the result and is the operator this experiment pins.
+                    material.EmissionOperator = BaseMaterial3D.EmissionOperatorEnum.Multiply;
                     material.Emission = value.Kind == MaterialValueKind.Vector4
                         ? GodotInterop.ToGodotColor(value.Vector4Value)
                         : GodotInterop.ToGodotColor(value.Vector3Value);
@@ -1561,11 +2409,8 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
                     material.NormalScale = Math.Max(0f, value.FloatValue);
                 break;
             case BuiltInMaterialParameters.AlphaCutoff:
-                if (value.Kind == MaterialValueKind.Float && value.FloatValue > 0f)
-                {
-                    material.Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor;
+                if (value.Kind == MaterialValueKind.Float)
                     material.AlphaScissorThreshold = Math.Clamp(value.FloatValue, 0f, 1f);
-                }
                 break;
             case BuiltInMaterialParameters.UvOffset:
                 if (value.Kind == MaterialValueKind.Vector2)
@@ -1626,11 +2471,6 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         }
     }
 
-    private Material BuildOverrideMaterialLocked(MaterialRecord source)
-    {
-        return (Material)source.Material.Duplicate();
-    }
-
     private void ApplyOverridesLocked(
         Material material,
         ShaderRecord shaderRecord,
@@ -1674,6 +2514,13 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
                 material.Desc,
                 material.Parameters,
                 material.Textures);
+
+            // Per-item duplicates copy the shared material once. If the shared
+            // material's texture contents changed in place, the duplicates have
+            // to be re-applied on their next frame, otherwise the reset guard
+            // keeps them on the old binding.
+            foreach (var record in _overrideMaterials.Values)
+                record.Primed = false;
         }
     }
 
@@ -1829,6 +2676,7 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, EngineViewpo
         }
         _items.Clear();
         _overrideMaterials.Clear();
+        _appliedEnvironment = null;
 
         foreach (var camera in _cameras.Values)
         {

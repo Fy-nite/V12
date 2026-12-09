@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using V12.Core.Diagnostics;
 
 namespace V12.Voxel;
 
@@ -319,6 +320,8 @@ public sealed class VoxelTerrain
     /// </summary>
     public VoxelBrushResult Apply(VoxelBrush brush)
     {
+        using var _zone = V12Profiler.BeginZone("Voxel.Brush.Apply", V12Profiler.Colors.World, text: brush.Mode.ToString());
+
         float h = Settings.VoxelSize;
         float radius = MathF.Max(h * 0.5f, brush.Radius);
         float strength = brush.Mode == VoxelBrushMode.Smooth

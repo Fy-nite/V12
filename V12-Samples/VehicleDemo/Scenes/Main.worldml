@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vehicle Demo.
+
+  The yard, the cars and the HUD are built in C# from V12.Vehicle presets. This
+  file only carries the bootstrap component so the host has a world to load and
+  the scene is assembled after the world lock is released.
+-->
+<World name="VehicleDemo">
+	<Element name="Bootstrap">
+		<Component type="VehicleDemoBootstrap" />
+	</Element>
+</World>

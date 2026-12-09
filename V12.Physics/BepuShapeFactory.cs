@@ -3,6 +3,7 @@ using BepuPhysics;
 using BepuPhysics.Collidables;
 using BepuUtilities.Memory;
 using V12.Components;
+using V12.Core.Diagnostics;
 using V12.Core.Interfaces.Renderer;
 
 namespace V12.Physics;
@@ -13,6 +14,10 @@ internal static class BepuShapeFactory
     public static TypedIndex Create(Simulation simulation, BufferPool pool, MeshShape shape, Vector3 size,
         IMeshRenderable? mesh = null)
     {
+        using var _zone = V12Profiler.BeginZone("Physics.CreateShape", V12Profiler.Colors.Physics);
+        if (V12Profiler.IsEnabled)
+            _zone.SetText(shape.ToString());
+
         switch (shape)
         {
             case MeshShape.Sphere:
@@ -36,6 +41,8 @@ internal static class BepuShapeFactory
 
     private static TypedIndex CreateMesh(Simulation simulation, BufferPool pool, IMeshRenderable mesh)
     {
+        using var _zone = V12Profiler.BeginZone("Physics.CreateShape.Mesh", V12Profiler.Colors.Physics);
+
         var points = mesh.MeshPoints;
         var indices = mesh.Indices;
 
@@ -43,6 +50,9 @@ internal static class BepuShapeFactory
             return simulation.Shapes.Add(new Box(1f, 1f, 1f));
 
         int triangleCount = indices.Length / 3;
+        if (V12Profiler.IsConnected())
+            V12Profiler.Plot("Physics Mesh Triangles", triangleCount);
+
         pool.Take<BepuPhysics.Collidables.Triangle>(triangleCount, out var triangles);
 
         for (int i = 0; i < triangleCount; i++)

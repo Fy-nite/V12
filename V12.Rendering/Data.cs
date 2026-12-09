@@ -340,6 +340,21 @@ public sealed record TextureData(
     TextureUsage Usage,
     ReadOnlyMemory<TextureSubresource> Subresources);
 
+/// <summary>
+/// When a render target is allowed to update. <see cref="OnSubmit"/> lets a
+/// host drive the target from its submitted frames, so an idle editor does not
+/// keep rendering hidden viewports. <see cref="Continuous"/> is for targets
+/// that must update independently of host submissions.
+/// </summary>
+public enum RenderTargetUpdatePolicy
+{
+    /// <summary>Render one frame when the host submits a frame. Default.</summary>
+    OnSubmit,
+
+    /// <summary>Render every engine frame, regardless of host submissions.</summary>
+    Continuous,
+}
+
 public readonly record struct RenderTargetDesc(
     int Width,
     int Height,
@@ -347,7 +362,9 @@ public readonly record struct RenderTargetDesc(
     bool Depth = true,
     bool Mipmaps = false,
     bool Transparent = false,
-    bool OwnWorld3D = false);
+    bool OwnWorld3D = false,
+    Vector4 ClearColor = default,
+    RenderTargetUpdatePolicy UpdatePolicy = RenderTargetUpdatePolicy.OnSubmit);
 
 /// <summary>Well-known layer masks for v1 3D and UI routing.</summary>
 public static class RenderLayers
@@ -365,6 +382,8 @@ public enum BlendMode
     Alpha,
     Additive,
     Multiply,
+    Cutout,
+
 }
 
 public enum CullMode
@@ -448,7 +467,8 @@ public readonly record struct MaterialDesc(
     bool ReceiveShadows = true,
     ReadOnlyMemory<MaterialValue> Parameters = default,
     ReadOnlyMemory<MaterialTextureBinding> Textures = default,
-    bool VertexColors = false);
+    bool VertexColors = false,
+    BillboardMode Billboard = BillboardMode.None);
 
 public readonly record struct DrawOverride(int ParameterIndex, MaterialValue Value);
 
@@ -635,6 +655,14 @@ public struct SkinItem
     public ReadOnlyMemory<Matrix4x4> InverseBindPoses;
 
     public uint LayerMask;
+}
+
+/// <summary>How a draw item faces the camera.</summary>
+public enum BillboardMode
+{
+    None,
+    Enabled,
+    YAxis,
 }
 
 /// <summary>

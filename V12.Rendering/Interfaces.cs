@@ -42,6 +42,19 @@ public interface IRenderer : IDisposable
 }
 
 /// <summary>
+/// Optional partial texture upload. Backends that implement this can update a
+/// sub-rectangle of an existing texture (including a render-target-owned one)
+/// without reallocating it — the cheap path for CPU-written textures that
+/// change a little each frame. <paramref name="data"/> describes the REGION:
+/// its Width/Height are the region size and its subresource bytes are the
+/// region rows tightly packed in <paramref name="data"/>'s format.
+/// </summary>
+public interface IPartialTextureUpload
+{
+    void UpdateTextureRegion(TextureHandle texture, in TextureData data, int x, int y);
+}
+
+/// <summary>
 /// Device lifecycle is a control-plane contract, separate from the frame feed.
 /// On <see cref="RendererDeviceEventKind.Lost"/> all handles are invalid; on
 /// <see cref="RendererDeviceEventKind.Ready"/> V12 recreates resources under the new epoch.
@@ -74,6 +87,49 @@ public interface IPresentationHost : IDisposable
     ViewportInfo GetViewport();
     IReadOnlyList<ViewportInfo> GetViewports();
     event Action<WindowEvent>? WindowEvent;
+}
+
+/// <summary>
+/// How the host maps its UI design surface onto a resized window. The surface
+/// itself is authored at a fixed design resolution; this only decides how it is
+/// displayed in a larger or smaller drawable.
+/// </summary>
+public enum UiScaleMode
+{
+    /// <summary>Scale the design surface to fill the window. Current default.</summary>
+    Stretch,
+
+    /// <summary>Keep the design surface at its pixel size and centre it.</summary>
+    DesignSizeCentered,
+
+    /// <summary>Scale uniformly to fit the window, preserving aspect ratio.</summary>
+    KeepAspect,
+
+    /// <summary>Scale uniformly and centre it, preserving aspect ratio.</summary>
+    KeepAspectCentered,
+}
+
+/// <summary>
+/// Optional presentation control for the host's UI surface. Resolve it from the
+/// service registry (<c>"IUiPresentation"</c>) through
+/// <see cref="V12.Core.GameRoot.UiPresentation"/>. A host that does not implement
+/// it leaves the UI at its normal scale behaviour.
+/// </summary>
+public interface IUiPresentation
+{
+    /// <summary>
+    /// How the design surface is mapped into the window. Changing this must not
+    /// re-lay-out the UI; it only changes the final presentation transform.
+    /// </summary>
+    UiScaleMode ScaleMode { get; set; }
+
+    /// <summary>
+    /// Design-surface scale. 1 keeps the UI at native resolution; 1.25 renders
+    /// the surface 25% smaller in layout pixels and stretches it to the window,
+    /// making every control 25% larger on screen. Hosts apply this to their UI
+    /// surface; a host that ignores it leaves the UI unchanged.
+    /// </summary>
+    float UiScale { get; set; }
 }
 
 [Flags]

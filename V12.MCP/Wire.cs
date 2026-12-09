@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ModelContextProtocol;
 
 namespace V12.MCP;
 
@@ -34,4 +35,44 @@ internal static class Wire
         => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number
             ? value.GetDouble()
             : fallback;
+
+    /// <summary>
+    /// Format command receipts, turning <c>accepted: false</c> into a tool error
+    /// that names the op, request id and reason instead of returning an
+    /// innocuous-looking JSON array.
+    /// </summary>
+    public static string Receipts(JsonElement element)
+    {
+        string text = Pretty(element);
+        var failures = new List<string>();
+
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var receipt in element.EnumerateArray())
+                AddFailure(receipt, failures);
+        }
+        else if (element.ValueKind == JsonValueKind.Object)
+        {
+            AddFailure(element, failures);
+        }
+
+        if (failures.Count == 0)
+            return text;
+
+        throw new McpException(
+            "V12 probe rejected the command: " +
+            string.Join("; ", failures) +
+            Environment.NewLine + text);
+    }
+
+    private static void AddFailure(JsonElement receipt, List<string> failures)
+    {
+        if (!receipt.TryGetProperty("accepted", out var accepted) || accepted.ValueKind != JsonValueKind.False)
+            return;
+
+        string op = String(receipt, "op") ?? "command";
+        string requestId = String(receipt, "requestId") ?? "(unknown request id)";
+        string error = String(receipt, "error") ?? "no reason was reported";
+        failures.Add($"{op} {requestId}: {error}");
+    }
 }

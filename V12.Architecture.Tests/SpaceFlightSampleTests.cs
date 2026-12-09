@@ -4,6 +4,7 @@ using System.Numerics;
 using SpaceFlight;
 using SpaceFlight.Components;
 using V12.Audio;
+using V12.Basic;
 using V12.Basic.Components;
 using V12.Basic.Scene;
 using V12.Components;
@@ -84,6 +85,119 @@ public sealed class SpaceFlightSampleTests
         });
         map.Update(0f);
         Assert.True(map.GetButtonDown("CameraLook"));
+    }
+
+    [Fact]
+    public void BindDefaults_MapsTheGamepadSources()
+    {
+        var map = new InputActionMap();
+        SpaceFlightInputComponent.BindDefaults(map);
+
+        AssertPadTap(map, GamepadButton.A, "OrbitBoost");
+        AssertPadTap(map, GamepadButton.B, "OrbitBrake");
+        AssertPadTap(map, GamepadButton.X, "AttitudeToggle");
+        AssertPadTap(map, GamepadButton.Y, "CameraToggle");
+        AssertPadTap(map, GamepadButton.Back, "ResetOrbit");
+        AssertPadTap(map, GamepadButton.DpadLeft, "TimeSlower");
+        AssertPadTap(map, GamepadButton.DpadRight, "TimeFaster");
+        AssertPadTap(map, GamepadButton.DpadUp, "ZoomIn");
+        AssertPadTap(map, GamepadButton.DpadDown, "ZoomOut");
+
+        map.OnInputEvent(
+            PadButtonEvent(InputEventType.ButtonDown, GamepadButton.RightShoulder));
+        map.Update(0f);
+        Assert.True(map.GetButton("RollRight"));
+        Assert.False(map.GetButton("RollLeft"));
+
+        map.OnInputEvent(
+            PadButtonEvent(InputEventType.ButtonUp, GamepadButton.RightShoulder));
+        map.Update(0f);
+        Assert.False(map.GetButton("RollRight"));
+
+        // Sticks keep their raw value and sign; Update() reconciles the pad's
+        // upward-is-negative convention with the key actions.
+        map.OnInputEvent(PadAxisEvent(GamepadAxis.LeftX, 0.75f));
+        map.OnInputEvent(PadAxisEvent(GamepadAxis.LeftY, -0.5f));
+        map.OnInputEvent(PadAxisEvent(GamepadAxis.RightX, -0.25f));
+        map.OnInputEvent(PadAxisEvent(GamepadAxis.RightY, 0.5f));
+        map.OnInputEvent(PadAxisEvent(GamepadAxis.TriggerRight, 0.6f));
+        map.Update(0f);
+
+        Assert.Equal(0.75f, map.GetAxis("ShipStick_X"), 3);
+        Assert.Equal(-0.5f, map.GetAxis("ShipStick_Y"), 3);
+        Assert.Equal(-0.25f, map.GetAxis("CameraStick_X"), 3);
+        Assert.Equal(0.5f, map.GetAxis("CameraStick_Y"), 3);
+        Assert.Equal(0.6f, map.GetAxis("ThrustLevel"), 3);
+
+        // A pad binding never shadows the keyboard one.
+        AssertAxis(map, InputKey.W, "ShipRotate_Y", 1f);
+        AssertAxis(map, InputKey.Right, "CameraOrbit_X", 1f);
+    }
+
+    [Fact]
+    public void StickDeadzone_ZeroesRestAndKeepsFullTravel()
+    {
+        Assert.Equal(0f, SpaceFlightInputComponent.ApplyDeadzone(0f), 3);
+        Assert.Equal(0f, SpaceFlightInputComponent.ApplyDeadzone(0.1f), 3);
+        Assert.Equal(0f, SpaceFlightInputComponent.ApplyDeadzone(-0.1f), 3);
+        Assert.Equal(1f, SpaceFlightInputComponent.ApplyDeadzone(1f), 3);
+        Assert.Equal(-1f, SpaceFlightInputComponent.ApplyDeadzone(-1f), 3);
+
+        // Just outside the band ramps up from zero instead of jumping.
+        float edge = SpaceFlightInputComponent.ApplyDeadzone(
+            SpaceFlightInputComponent.StickDeadzone + 0.0001f);
+        Assert.InRange(edge, 0f, 0.001f);
+
+        // The remaining travel is rescaled, so a mid stick is still usable.
+        Assert.InRange(SpaceFlightInputComponent.ApplyDeadzone(0.6f), 0.5f, 0.52f);
+
+        var stick = SpaceFlightInputComponent.ApplyStickDeadzone(
+            new Vector2(0.05f, -0.95f));
+        Assert.Equal(0f, stick.X, 3);
+        Assert.True(stick.Y < -0.9f, $"full stick travel should survive, got {stick.Y}");
+    }
+
+    [Fact]
+    public void Thrust_ScalesWithTheTriggerLevel()
+    {
+        var ship = new Element("Ship");
+        var body = new TestBody { Mass = 2f };
+        ship.AddComponent(new PhysicsBodyComponent { Body = body });
+
+        var input = new SpaceFlightInputComponent { ThrustAcceleration = 50f };
+        ship.AddComponent(input);
+
+        input.ApplyThrust(1f, 0.5f);
+        Assert.Equal(-25f, body.LinearVelocity.Z, 3);
+        Assert.Equal(0f, body.LinearVelocity.X, 3);
+
+        body.LinearVelocity = Vector3.Zero;
+        input.ApplyThrust(1f, 0f);
+        Assert.Equal(Vector3.Zero, body.LinearVelocity);
+
+        input.ApplyThrust(1f);
+        Assert.Equal(-50f, body.LinearVelocity.Z, 3);
+    }
+
+    [Fact]
+    public void ThrustPlume_ScalesWithTheThrottle()
+    {
+        var plume = new Element("ThrustPlume");
+        var component = new ThrustPlumeComponent { OffScale = 0.001f, OnScale = 1f };
+        plume.AddComponent(component);
+
+        component.Thrusting = true;
+        component.Level = 0.5f;
+        component.Update(0f);
+        Assert.Equal(0.5005f, plume.LocalTransform.Scale.X, 3);
+
+        component.Thrusting = false;
+        component.Update(0f);
+        Assert.Equal(0.001f, plume.LocalTransform.Scale.X, 4);
+
+        // The property clamps, so a full trigger still draws the full cone.
+        component.Level = 4f;
+        Assert.Equal(1f, component.Level, 3);
     }
 
     [Fact]
@@ -438,7 +552,7 @@ public sealed class SpaceFlightSampleTests
 
         Assert.NotNull(origin);
         Assert.Same(ship, origin!.Anchor);
-        Assert.Equal(2000f, origin.Threshold, 1);
+        Assert.Equal(100_000f, origin.Threshold, 1);
     }
 
     [Fact]
@@ -585,6 +699,254 @@ public sealed class SpaceFlightSampleTests
     }
 
     [Fact]
+    public void Scene_DisablesUniformGravity_AndEarthPullsTheShipIn()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        SpaceFlightScene.Build(root);
+        root.Initialize();
+
+        var physics = Assert.IsAssignableFrom<V12.Physics.PhysicsService>(root.PhysicsBackend);
+        Assert.Equal(Vector3.Zero, physics.Gravity);
+
+        var world = root.Worlds.Single(w => w.WorldName == "SpaceFlight");
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+
+        var system = Assert.IsType<V12.Gravity.Systems.GravityFieldSystem>(
+            root.Registry.Get<V12.Gravity.Systems.GravityFieldSystem>());
+        system.Update(1f / 60f);
+
+        var ship = world.Enumerate().Single(e => e.Name == "Ship");
+        var earth = world.Enumerate().Single(e => e.Name == "Earth");
+
+        var shipPosition = new Vector3(
+            ship.WorldTransform.M41, ship.WorldTransform.M42, ship.WorldTransform.M43);
+        var earthPosition = new Vector3(
+            earth.WorldTransform.M41, earth.WorldTransform.M42, earth.WorldTransform.M43);
+
+        var acceleration = system.Field.SampleAcceleration(shipPosition);
+        var towardEarth = Vector3.Normalize(earthPosition - shipPosition);
+        float inward = Vector3.Dot(acceleration, towardEarth);
+
+        Assert.True(acceleration.Length() > 5f,
+            $"Earth should dominate at the parking orbit, got {acceleration}");
+        Assert.True(inward > 4f,
+            $"Gravity should point at Earth, got {acceleration} for {towardEarth}");
+
+        // Create the backend bodies, then step once. The ship starts on a
+        // circular orbit, so the first step must bend its velocity toward Earth
+        // (a negative X change) rather than leaving it in free fall.
+        var locomotion = Assert.IsType<V12.Core.Systems.PhysicsLocomotionSystem>(
+            root.Registry.Get<V12.Core.Systems.PhysicsLocomotionSystem>());
+        locomotion.Update(1f / 60f);
+
+        var body = ship.GetComponent<PhysicsBodyComponent>()!.Body;
+        Assert.NotNull(body);
+
+        system.Update(1f / 60f);
+        float beforeX = body!.LinearVelocity.X;
+        physics.Step(1f / 60f);
+
+        Assert.True(body.LinearVelocity.X < beforeX - 0.02f,
+            $"one step should accelerate the ship toward Earth, before={beforeX}, after={body.LinearVelocity.X}");
+    }
+
+    [Fact]
+    public void Scene_Orbit_StaysBoundForOneMinute()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        SpaceFlightScene.Build(root);
+        root.Initialize();
+
+        var world = root.Worlds.Single(w => w.WorldName == "SpaceFlight");
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+
+        for (int i = 0; i < 12_000; i++)
+            root.FixedUpdate(1f / 60f);
+
+        var ship = world.Enumerate().Single(e => e.Name == "Ship");
+        var earth = world.Enumerate().Single(e => e.Name == "Earth");
+        var shipBody = ship.GetComponent<PhysicsBodyComponent>()!.Body!;
+        var earthBody = earth.GetComponent<PhysicsBodyComponent>()!.Body!;
+        var earthOrbit = earth.GetComponent<PlanetOrbitComponent>()!;
+
+        float distance = (shipBody.Position - earthBody.Position).Length();
+        Assert.InRange(distance, OrbitRadiusForTest * 0.85f, OrbitRadiusForTest * 1.15f);
+
+        var state = OrbitalState.FromVectors(
+            SpaceFlightScene.Mu,
+            shipBody.Position - earthBody.Position,
+            shipBody.LinearVelocity - earthOrbit.LinearVelocity);
+        Assert.True(state.Eccentricity < 0.1f,
+            $"the initial circular orbit should stay circular, e={state.Eccentricity:F4}");
+    }
+
+    [Fact]
+    public void Scene_GravityPullsAFreeFallingShipTowardEarth()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        SpaceFlightScene.Build(root);
+        root.Initialize();
+
+        var world = root.Worlds.Single(w => w.WorldName == "SpaceFlight");
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+
+        // One step creates the bodies through PhysicsLocomotionSystem.
+        root.FixedUpdate(1f / 60f);
+
+        var ship = world.Enumerate().Single(e => e.Name == "Ship");
+        var earth = world.Enumerate().Single(e => e.Name == "Earth");
+        var shipBody = ship.GetComponent<PhysicsBodyComponent>()!.Body!;
+        var earthBody = earth.GetComponent<PhysicsBodyComponent>()!.Body!;
+
+        // Drop from the parking orbit with no velocity relative to Earth. The
+        // planet body is kinematic, so its own LinearVelocity is not the scripted
+        // track velocity; that lives on PlanetOrbitComponent.
+        var earthOrbit = earth.GetComponent<PlanetOrbitComponent>()!;
+        shipBody.Position = earthBody.Position + new Vector3(SpaceFlightScene.OrbitRadius, 0f, 0f);
+        shipBody.LinearVelocity = earthOrbit.LinearVelocity;
+
+        float startDistance = (shipBody.Position - earthBody.Position).Length();
+        for (int i = 0; i < 1200; i++)
+            root.FixedUpdate(1f / 60f);
+
+        float endDistance = (shipBody.Position - earthBody.Position).Length();
+        Assert.True(endDistance < startDistance - 500f,
+            $"free fall should close the gap, start={startDistance}, end={endDistance}");
+    }
+
+    private static float OrbitRadiusForTest => SpaceFlightScene.OrbitRadius;
+
+    [Fact]
+    public void OrbitPath_PassesThroughTheCurrentShipPosition()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        SpaceFlightScene.Build(root);
+        root.Initialize();
+
+        var world = root.Worlds.Single(w => w.WorldName == "SpaceFlight");
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+        root.FixedUpdate(1f / 60f);
+
+        var ship = world.Enumerate().Single(e => e.Name == "Ship");
+        var liveOrbit = world.Enumerate()
+            .Single(e => e.Name == "LiveOrbit")
+            .GetComponent<OrbitPathMesh>()!;
+        var shipBody = ship.GetComponent<PhysicsBodyComponent>()!.Body!;
+
+        liveOrbit.Update(1f);
+
+        var body = liveOrbit.Bodies!.FindDominant(shipBody.Position)!;
+        var relative = shipBody.Position - body.WorldPosition;
+        var points = liveOrbit.MeshPoints;
+        Assert.NotEmpty(points);
+
+        float closest = float.MaxValue;
+        for (int i = 0; i + 2 < points.Length; i += 3)
+        {
+            var point = new Vector3((float)points[i], (float)points[i + 1], (float)points[i + 2]);
+            closest = MathF.Min(closest, Vector3.Distance(point, relative));
+        }
+
+        Assert.True(closest < 25_000f,
+            $"the drawn orbit should pass through the ship, closest vertex was {closest:F0} away");
+    }
+
+    [Fact]
+    public void OrbitPath_PassesThroughTheShipAfterABurn()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        SpaceFlightScene.Build(root);
+        root.Initialize();
+
+        var world = root.Worlds.Single(w => w.WorldName == "SpaceFlight");
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+        root.FixedUpdate(1f / 60f);
+
+        var ship = world.Enumerate().Single(e => e.Name == "Ship");
+        var earth = world.Enumerate().Single(e => e.Name == "Earth");
+        var liveOrbit = world.Enumerate()
+            .Single(e => e.Name == "LiveOrbit")
+            .GetComponent<OrbitPathMesh>()!;
+        var shipBody = ship.GetComponent<PhysicsBodyComponent>()!.Body!;
+        var earthBody = earth.GetComponent<PhysicsBodyComponent>()!.Body!;
+        var earthOrbit = earth.GetComponent<PlanetOrbitComponent>()!;
+
+        // Raise the orbit into an ellipse, as a prograde burn does.
+        shipBody.Position = earthBody.Position + new Vector3(SpaceFlightScene.OrbitRadius, 0f, 0f);
+        shipBody.LinearVelocity = earthOrbit.LinearVelocity
+            + new Vector3(0f, 0f, SpaceFlightScene.CircularSpeed * 1.08f);
+
+        for (int i = 0; i < 120; i++)
+            root.FixedUpdate(1f / 60f);
+
+        liveOrbit.Update(1f);
+
+        var body = liveOrbit.Bodies!.FindDominant(shipBody.Position)!;
+        var relative = shipBody.Position - body.WorldPosition;
+        var points = liveOrbit.MeshPoints;
+        Assert.NotEmpty(points);
+
+        float closest = float.MaxValue;
+        for (int i = 0; i + 2 < points.Length; i += 3)
+        {
+            var point = new Vector3((float)points[i], (float)points[i + 1], (float)points[i + 2]);
+            closest = MathF.Min(closest, Vector3.Distance(point, relative));
+        }
+
+        Assert.True(closest < 25_000f,
+            $"the raised orbit should still pass through the ship, closest vertex was {closest:F0} away");
+    }
+
+    [Fact]
+    public void OrbitPath_UpdatesTheCapturedMesh()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        SpaceFlightScene.Build(root);
+        root.Initialize();
+
+        var world = root.Worlds.Single(w => w.WorldName == "SpaceFlight");
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+        root.FixedUpdate(1f / 60f);
+
+        var liveOrbit = world.Enumerate()
+            .Single(e => e.Name == "LiveOrbit")
+            .GetComponent<OrbitPathMesh>()!;
+
+        var firstFrame = root.CaptureFrame();
+        var first = firstFrame.Renderables
+            .First(r => r.ElementId == liveOrbit.Owner!.Id);
+        var firstPoints = first.MeshPoints;
+
+        // Change the orbit and rebuild the ribbon.
+        var ship = world.Enumerate().Single(e => e.Name == "Ship");
+        var shipBody = ship.GetComponent<PhysicsBodyComponent>()!.Body!;
+        var earth = world.Enumerate().Single(e => e.Name == "Earth");
+        var earthOrbit = earth.GetComponent<PlanetOrbitComponent>()!;
+        shipBody.LinearVelocity = earthOrbit.LinearVelocity
+            + new Vector3(0f, 0f, SpaceFlightScene.CircularSpeed * 1.06f);
+        liveOrbit.Update(1f);
+
+        var secondFrame = root.CaptureFrame();
+        var second = secondFrame.Renderables
+            .First(r => r.ElementId == liveOrbit.Owner!.Id);
+
+        Assert.NotSame(firstPoints, second.MeshPoints);
+        Assert.NotEqual(firstPoints[0], second.MeshPoints[0]);
+    }
+
+    [Fact]
     public void PlanetsAreLit_AndTheSunIsUnlit()
     {
         var root = new GameRoot();
@@ -648,5 +1010,35 @@ public sealed class SpaceFlightSampleTests
         Name = key.ToString(),
         Key = key,
         IsPressed = type == InputEventType.ButtonDown,
+    };
+
+    private static void AssertPadTap(
+        InputActionMap map, GamepadButton button, string action)
+    {
+        map.OnInputEvent(PadButtonEvent(InputEventType.ButtonDown, button));
+        map.Update(0f);
+        Assert.True(map.GetButtonDown(action), $"{button} should press {action}");
+
+        map.OnInputEvent(PadButtonEvent(InputEventType.ButtonUp, button));
+        map.Update(0f);
+        Assert.True(map.GetButtonUp(action), $"{button} should release {action}");
+    }
+
+    private static InputEvent PadButtonEvent(
+        InputEventType type, GamepadButton button) => new()
+    {
+        Type = type,
+        Name = button.ToString(),
+        PadButton = button,
+        IsPressed = type == InputEventType.ButtonDown,
+        Value = type == InputEventType.ButtonDown ? 1f : 0f,
+    };
+
+    private static InputEvent PadAxisEvent(GamepadAxis axis, float value) => new()
+    {
+        Type = InputEventType.Axis,
+        Name = axis.ToString(),
+        PadAxis = axis,
+        Value = value,
     };
 }

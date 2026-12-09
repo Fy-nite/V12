@@ -5,8 +5,722 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### Render textures
+
+- New user-owned render textures (`RENDER_TEXTURES.md`): named CPU-writable
+  pixel arrays at arbitrary size/format with dirty-region uploads, an
+  optional `IPartialTextureUpload` renderer contract (NovaV2 and Rockstar
+  implement it), camera-target mode bound from `RenderViewComponent`
+  (`RenderTextureName`), material sampling via
+  `v12://RenderTextures/<name>`, and a `RenderTextureComponent` for authoring.
+
+### Pak packing skips tooling folders
+
+- `V12PakBuilder` no longer packs `.vs`, `.git`, `bin` or `obj` segments or a
+  root `build/` folder. Raw-tree packs previously failed with Visual Studio
+  open (locked `.vs/<solution>/FileContentIndex/*.vsidx`) and bloated archives
+  with build output.
+
+### `PlayerComponent` / `GrabSphereComponent` no longer duplicate on parse
+
+- Both create a named child in `OnAttach` (`PlayerCamera3D` / `GrabSlot`).
+  Because the WorldML parser attaches components before parsing nested
+  elements, the authored child arrived afterwards and stacked beside the
+  created one on every load/round-trip. They now adopt the authored child on
+  arrival (and drop further duplicates), so pre-stacked scenes self-heal to
+  one camera/slot on load.
+
+### Editor: separate game view, scene-only gizmo, drag-and-drop, templates
+
+- The Game view always renders through the scene's camera on its own pass
+  (edit mode included); the transform gizmo is restricted to the Scene view
+  via `RenderFilterComponent.ViewId` and sized to the editor camera.
+- Model and template tiles drag into the viewport (or click-tile-then-click
+  carry mode), landing resting on the ground at the drop point by bounds.
+- Templates are created from the hierarchy footer or Element menu and placed
+  from the Element menu, the project browser, or by dragging; saving is
+  blocked during play mode.
+
+### `vcsdk sync` can build renderer slots
+
+- `vcsdk sync --build-renderer <id>[,<id>]` now optionally builds renderer
+  hosts into `~/.purr/renderers/<id>/<rid>` after the package pack, stamped
+  with the same version, so a first sync or an update on a new machine lands
+  working renderer slots instead of only a NuGet feed. The flag is repeatable
+  or comma-separated, may be given bare (or as `all`) to build every known
+  renderer (`novav2` - alias `nova` - and `rockstar`; the discontinued
+  MonoGame/Pulsar host is not offered), and also accepts `-r`/`--renderer`.
+- `--rid <rid>` (alias `--runtime`) selects the target RIDs, comma-separated
+  or repeated, defaulting to the host RID. `mac-*`/`macos-*` spellings are
+  normalized to `osx-*`. `--configuration Debug|Release` picks the build
+  configuration (default Release; Godot `export-debug`/`export-release`) and
+  `--godot <exe>` overrides Godot discovery (`$GODOT`, then
+  `godot`/`godot_mono` on PATH).
+- MonoGame/Rockstar are built with the same single-file self-contained
+  `dotnet publish` as `tools/build-renderers.ps1`; NovaV2 is exported headless
+  with the preset matching each RID in `NovaV2.Host/export_presets.cfg`
+  (parsed at sync time, so a newly added macOS preset becomes buildable with
+  no SDK change; RIDs without a preset error before packing, listing the
+  available ones). NovaV2 exports get the missing `Finite.V12.*` assemblies
+  filled in from the just-packed feed and verified present, replacing the
+  `install-novav2-renderer.ps1` + `install-v12-packages.ps1` +
+  `check-v12-deps.ps1` sequence for the common case. `--list` prints the
+  resolved plan without building; `--force` continues past a failed renderer
+  but sync still exits nonzero.
+
+### Tracy coverage across packages, and `vcsdk sync --tracy`
+
+- Added Tracy zones (and plots where counts matter) to the packages that had
+  none: `Vehicle.Step` (+ grounded-wheels plot), `Voxel.Chunk.Build`
+  (+ Voxel Vertices/Triangles plots) and `Voxel.Brush.Apply`,
+  `Gravity.Orbital.Propagate`/`PropagateNumerically`, `Skeletal.Pose.Compose`,
+  `Skeletal.Ik.*`, `Skeletal.Model.Build`, `Pak.Load`/`LoadFromStream`/`Build`,
+  `Host.Start`/`Host.LoadPak`, `Paper.PrepareWorldCanvases`/`StepWorldCanvases`,
+  `Runtime.FrameHost.Render` with `CaptureUi`/`CaptureFrame`/`Build`/`Submit`
+  sub-zones, `Runtime.Svg.Rasterize`, `WorldML.Parse`, per-system
+  `Basic.<System>.Update` zones (Locomotion, Buttons, Camera, Pickup, Network,
+  RemotePlayers, Scripts, WorldSync), `Editor.Viewport.Tick`,
+  `Editor.Gizmo.Build`, `Editor.Controller.Update`, `NovaV2.Host.Process`,
+  `NovaV2Renderer.Submit`/`ApplyFrame`, `NovaV2.Texture.Load`, and the Rockstar
+  mirrors (`Rockstar.Tick`, `Rockstar.Input.Poll`, `RockstarRenderer.Submit`).
+  `GravityField.SampleAcceleration` is deliberately not zoned (per-body call;
+  the physics gravity snapshot already times the loop).
+- `V12.Audio` and `V12.Voice` sit below the engine and cannot reference
+  `V12Profiler`, so each gained a small internal `V12Trace` shim (same cached
+  source-location pattern) used by `Audio.EffectChain.Process` and the voice
+  codec/jitter-buffer zones (`Voice.Codec.*`, `Voice.Jitter.*` + jitter-depth
+  plot). Tracy-CSharp is a conditional package reference (`V12Tracy=true`)
+  in both, so non-Tracy builds are unchanged.
+- New Editor/Pak/Audio bands in `V12Profiler.Colors`.
+- `vcsdk sync --tracy` packs (and builds renderers) with `-p:V12Tracy=true`
+  on every dotnet pack/publish; the root `Directory.Build.props` turns that
+  property into the `TRACY` define for every chained project (preserving the
+  default `TRACE;DEBUG`). `--property <name=value>` (repeatable) passes
+  arbitrary MSBuild properties through the same pipeline. For NovaV2 exports
+  the properties are handed to Godot's C# build through the environment,
+  which MSBuild imports as properties. `tools/pack-purr.ps1` now uses
+  `-p:V12Tracy=true` for both its build and pack steps instead of overriding
+  `DefineConstants` outright.
+
+### UI rebuild coalescing (producer memo + FrameHost throttle)
+
+- `PaperUiDrawBuilder.Append` memoizes its last result keyed by `PaperFrame`
+  identity (Paper allocates a fresh frame per layout, so identity means
+  unchanged UI): repeat appends re-add the cached view/items and touch their
+  handles instead of re-hashing every mesh on every submitted frame. A large
+  static HUD no longer costs O(UI) per frame whenever the 3D scene is dirty.
+- `FrameHostOptions.UiRebuildMinIntervalSeconds` caps how often Paper
+  re-lays out; between captures the last layout is reused and the UI-dirty
+  flag is peeked (new `GameRoot.UiDirty` / `HostRuntime.UiDirty`) rather than
+  consumed, so simulation continues at full rate while heavy UI rebuilds are
+  coalesced. `ForceFrame` bypasses the interval.
+- `FrameHost.IsUiReady` flips once a frame with non-empty screen UI has been
+  submitted; hosts can keep a loading screen up until then.
+
+### SVG rasterization for non-Godot hosts
+
+- Added `V12.Runtime.SvgRasterizer`, a backend-free managed SVG rasterizer
+  (path flattening plus a supersampled scanline fill/stroke pass honouring
+  `fill-rule`, `clipPath`, transforms and inherited paint). It returns the
+  same tightly packed RGBA8 `TextureData` NovaV2's Godot loader produces.
+- Rockstar now routes `.svg` textures through it: untinted loads rasterize
+  directly, and tinted loads use a cached white mask recoloured per tint,
+  mirroring `GodotTextureLoader`. Previously the Raylib/stb_image decoder
+  rejected SVG outright, so every SVG icon (including the editor's) rendered
+  blank under Rockstar.
+- Rockstar also supplies `SvgRasterizer` to `FrameHostOptions`, so inline
+  `SvgComponent` sprites rasterize instead of drawing the placeholder quad.
+  NovaV2 keeps its Godot/nanosvg rasterizer.
+- Fixed Rockstar's in-memory image decode passing the bare extension
+  (`"png"`) to `LoadImageFromMemory`, which Raylib rejects; it now passes
+  the dotted form (`".png"`), so PNG textures loaded from pak assets decode
+  again (e.g. the editor viewport grid).
+
+### World saves, UID identity and the frame-host boundary
+
+- Added `.v12save` world persistence in `V12-Engine/Core/Persistence/`:
+  - `GameRoot.SaveWorld` / `LoadWorld` / `CaptureWorldState` /
+    `RestoreWorldState`; `WorldState` is the reconstructable snapshot.
+  - Element identity is the UID. Saving pins UIDs onto unpinned elements by
+    default; loading always assigns fresh element/component ids. Legacy `long`
+    element references in `RenderViewComponent`, `RenderFilterComponent` and
+    `ViewportComponent` remap through `IRemapElementIds`, and
+    `RenderViewComponent` remaps its `WorldId` through `IRemapWorldIds`.
+  - Components opt into extra runtime state with `IComponentSaveState`;
+    `PhysicsBodyComponent` now persists linear/angular velocity that would
+    otherwise be lost because it is `[BsonIgnore]`.
+  - The file is `V12S` magic + schema version + Brotli-compressed BSON, written
+    atomically, with size/element/depth limits.
+  - Restoring into a loaded world replaces it in place, detaches the old tree,
+    tracks the new one and preserves local-only (`NonPersistentComponent`)
+    root subtrees.
+- Added `V12.Runtime.FrameHost` and `FrameHostOptions`. NovaV2 and Rockstar now
+  share the same dirty/environment/UI/producer/submit loop instead of each
+  maintaining their own copy; `SceneBootstrap.EnsureDefaultCamera` replaces the
+  duplicated default-camera code.
+- Renderer boundary cleanup:
+  - `IRenderFramePipeline.Render` takes only `float deltaTime`; host capture is
+    provided through the new `IRenderFrameSource` interface instead of passing
+    `GameRoot`.
+  - `V12.Rendering.IRenderAssetSource` lets a backend resolve/read assets
+    without `GameRoot.Instance` or the service registry. NovaV2 and Rockstar
+    texture loaders now take it; `GameRootAssetSource` is the host adapter.
+  - `RenderFrameProducer` reads `RendererCapabilities` and degrades explicitly:
+    unsupported skeletons draw the bind pose, particles are skipped, shadows are
+    disabled, with one warning per feature.
+  - The renderer scaffolder now teaches a host-side `FrameHost` instead of a
+    renderer-side `GameRoot` pipeline.
+- `V12HostOptions.StartGamepaks` lets a shell own gamepak selection; Rockstar now
+  uses `V12Host` for pak discovery/loading (`game.json`, split parts, dev inbox,
+  diagnostics) instead of hand-rolling it.
+
+### Sprites and SVG as render-frame draw items
+
+- `RenderFrameProducer` now converts `SnapshotNodeType.Sprite` and `Svg`
+  snapshots into ordinary unlit textured quads. They flow through the normal
+  mesh/material path, so both NovaV2 and Rockstar draw them without
+  sprite-specific renderer APIs.
+- Added an optional `svgRasterizer` hook to the producer. NovaV2 supplies a
+  Godot-backed inline SVG rasterizer; a host without one still gets a tinted
+  quad placeholder.
+- Sprite/SVG meshes and materials are cached by element/version, so a static
+  sprite does not rebuild its quad or texture every frame.
+- Added `WorldBillboardMode` to sprite/SVG rendering. Both backends map the
+  material billboard flag to their native implementation (Godot billboard
+  material, R3D billboard mode).
+- Added producer coverage for sprite and SVG draw-item emission.
+
+### Global fog and volumetric fog authoring
+
+- Added depth-fog and volumetric-fog fields to `EnvironmentComponent`
+  (`FogMode`, color, start/end, density, sky affect, and the
+  `VolumetricFog*` settings), with inspector sections.
+- Added `V12.Runtime.RenderEnvironmentCapture`, one shared capture for sky,
+  ambient, shadows, fog and volumetric fog. NovaV2 and Rockstar now use it, so
+  both backends see the same authored environment.
+- NovaV2 maps the volumetric color to Godot's `VolumetricFogAlbedo`; Rockstar
+  maps the same data into R3D's scattering/absorption settings. The built-in
+  Rockstar demo enables a light volumetric fog.
+- `FogComponent` remains local-volume authoring data for now; the renderer frame
+  contract carries the global `EnvironmentData.Fog` settings.
+
+### Rockstar push-renderer migration
+
+- Ported `Rockstar/R3DRenderer` from the legacy packet feed to
+  `V12.Rendering.IRenderer` (`Submit(RenderFrameLease)`), including resource
+  handles, device epochs, frame validation, views, draw items, lights,
+  environment and render targets.
+- Added `RockstarRuntime`, which drives `GameRoot.V12Tick`, forwards Raylib input
+  through `InputService`, and builds frames with `RenderFrameProducer`. Rockstar
+  now hosts Paper through `V12.Runtime.HostRuntime`.
+- Screen-space UI is consumed as ordinary draw items in the
+  `RenderViewIds.ScreenUi` view; the legacy `IUIRenderer`, `PaperFrame` overlay
+  and Raylib UI renderer files were removed.
+
+### Launch arguments and the Hello Multiplayer voice sample
+
+- Added `LaunchArguments` (`V12-Engine/Core/CommandLine`) and
+  `GameRoot.LaunchArguments`. Gamepaks read their switches from the root, with no
+  new interface: `--key value`, `--key=value`, `-k value`, bare flags, `--`
+  positional separation, and case-insensitive names. NovaV2 publishes Godot's
+  user-argument view so both `--host` and `-- --host` work.
+- Added `V12-Samples/HelloMultiplayer`, a hostable sample built from the
+  Multiplayer Demo that adds voice chat to every avatar:
+  - `VoiceMicrophoneComponent` on the local player, `AudioListenerComponent` on
+    the camera, and a `VoiceSpeakerComponent` per spawned avatar (the player id
+    replicates with it).
+  - A marker above each head pulses while that player's voice packets arrive,
+    using the new presentation-only `VoiceSpeakerComponent.IsSpeaking`.
+  - `M` mutes, `T` toggles push-to-talk, hold `V` to talk.
+  - Start with `--host` or `--join <address>`; `run-host.ps1 -Demo HelloMultiplayer`
+    still works through the environment-variable fallback.
+  - Ships flat (`"Xr": false`) so a desktop launch is not captured by a headset
+    runtime. `--xr on` starts VR. The sample logs the loaded world, warns once
+    when XR is active and desktop input is ignored, and `V12_MP_DEBUG=1` reports
+    the movement axes and position.
+  - `HostingWithKeyboard` covers the full path: host the sample, press W, and the
+    replicated host avatar must move.
+- NovaV2 now enables audio input by default so voice capture works out of the
+  box. `--no-mic` disables it, `--input-device <name>` picks a device.
+- `VoiceSystem` clears `IsSpeaking` for every speaker before marking the live
+  ones, so a player who stops talking stops glowing.
+- Voice feedback for the host and for testing:
+  - The local speaker's marker pulses from the capture side, so the host can see
+    itself transmitting even though it never receives its own packets.
+  - `--voice-monitor` plays the microphone back into the `Voice` bus for a
+    headphone sidetone.
+  - `[Voice] Capture started ...` and `[Voice] Transmit on/off` log the capture
+    device settings and the transmit transitions.
+- The client welcome now falls back to the `Avatar_<playerId>` name when the
+  avatar uid did not arrive, and logs the assigned avatar and position.
+- The client now hides its own replicated avatar with `Element.Active = false`,
+  and the 3D capture traversals skip inactive elements and their subtrees.
+  Removing the mesh components lost the race against the host's component
+  snapshot, which put the client's own body back in front of its camera. The
+  sample also re-applies the mesh removal every tick as a fallback for a renderer
+  that predates the `Active` check.
+- `HelloMultiplayer` now uses the engine player stack instead of a copied
+  controller:
+  - `PlayerRigComponent` samples desktop/XR input and steps the floor rig;
+    `PlayerViewRigComponent` follows it with the camera and XR origin.
+  - `HelloVoiceInputComponent` owns only `M`/`T`/`V` and a left-click capture.
+  - `HelloAvatarSyncComponent` copies the rig pose onto the avatar this peer owns.
+    The host assigns each client its avatar, so the engine replicates it through
+    the normal element update path; the custom prediction and ack protocol are
+    gone.
+  - `PlayerRigComponent.Teleport` hands a peer its assigned spawn, so two peers do
+    not start inside each other at the scene's authored position.
+- `run-host.ps1` and `run-client.ps1` now resolve the renderer build in
+  `PURR_HOME/renderers/<name>/<rid>` (preferring `NovaV2.console.exe`) before the
+  old `D:\releases` fallback. `-UseGame` still runs the Godot editor, which is
+  much slower; use the renderer build to measure performance.
+- Tests: `LocalRig_MovesPlayerAndCamera`, `HostingWithKeyboard`,
+  `AvatarSync_FollowsTheLocalRig`, `InactiveElement_IsNotCaptured`.
+- Voice capture is paced to one frame per interval, so a buffered input stream
+  cannot make the encoder run flat out and steal a core.
+- Mouse look uses `BindDeltaAxis`, so raw pixel travel is unclamped and every
+  event between updates counts. The old demo path used `BindAxis`, which clamped
+  each delta to -1..1 and dropped all but the last one, making the mouse feel
+  broken. Left-click now also captures the pointer.
+- Desktop pad look and move axes apply a rest deadzone, so a drifting right stick
+  no longer yaws the player on its own. `PlayerMotorComponent` gained
+  `LookDeadzone` and `MoveDeadzone` for the same reason.
+
+### Remote worlds keep render interpolation
+
+- Fixed a client's view freezing at the pose it had before connecting.
+  `GameRoot.FixedUpdate` only captured render poses for the simulated set, and a
+  joining client moves its session out of that set when it becomes remote. Every
+  element still had its pre-connect snapshot, so `Element.RenderWorldTransform`
+  kept blending the last two local poses and capture never saw the rig, the
+  camera, or the replicated avatars move again. The replica tick pass now
+  brackets its worlds with `BeginRenderPoseSnapshot`/`EndRenderPoseSnapshot`
+  too, ending after replication has applied the host's state for the step.
+  `RenderPose_RemoteWorldDoesNotFreezeAtThePreConnectPose` covers it.
+- `HelloMultiplayer`'s `PlayerViewRigComponent` sets `FloorOffset="0"`. The rig
+  and the view rig share one floor element, so the capsule default (`0.9`)
+  subtracted a capsule half-height that was not there and left the desktop eye
+  0.25 m below the floor. `LocalRig_MovesPlayerAndCamera` now asserts the camera
+  sits at `EyeHeight`.
+
+### Replicated poses are not echoed back to their owner
+
+- Fixed remote avatars stepping every other tick on the host. `DirtyTracker`'s
+  `WithCaptureSuppressed` scope gated element/component lifecycle capture, but
+  `OnElementDirty` and `OnComponentDirty` still queued the pose a peer had just
+  sent. The host re-broadcast each client avatar's pose back to its owner, the
+  owner applied that stale pose before sending again, and every pose went out
+  twice. Remote bodies update once per tick again.
+- `SendElementBatch` also skips elements the session does not simulate, so a host
+  cannot author a delegated element's pose even if a local component writes it.
+  The explicit relay in `RelayElementUpdatesFromClient` is unaffected.
+- `DirtyTracker` no longer prints a line per outgoing batch by default. A live
+  session emitted one per tick and buried the rest of the log; set
+  `V12_NET_DEBUG=1` (or `DirtyTracker.DebugLog`) to get them back.
+- `HelloMultiplayerGamePack.OnStart` resolves `PlayerRigComponent.Teleport` by
+  signature. `GetMethod("Teleport")` now throws `AmbiguousMatchException` because
+  the engine has a yaw overload, and that failed the gamepak start.
+  `HelloAvatarSyncComponent` falls back to `Teleport(position, yaw)` on an older
+  renderer instead of writing a transform the rig overwrites on the next tick.
+- `HelloMultiplayer` no longer sets `SimulationScope.Everywhere` on individual
+  rig components. After the welcome, a client gives the local `NonPersistent` rig
+  a `Uid` and assigns it to itself in the session authority store, so
+  `session.IsSimulatedLocally(rig)` is true and the rig's ordinary `Simulator`
+  components tick on the replica world. This is the same pattern as
+  `PhysicsPlaygroundNet`, and it means anything else added to the rig (physics,
+  scripts, tools) runs too. The assignment is re-checked every tick so a snapshot
+  that rebinds the world id cannot orphan it.
+- Tests: `DirtyCaptureTests` covers pose and component suppression plus the
+  simulating-user send gate; `GamepackStart_FindsTheSpawnTeleportOverload` pins
+  the reflection lookup; `ClientGrant_TicksTheLocalRigAndMovesThePresentedCamera`
+  covers a client-owned rig session.
+
+### Networked voice chat
+
+- Added `V12.Voice` (`Finite.V12.Voice`), a transport- and backend-independent
+  voice pipeline: Opus framing over Concentus, a 16-bit sequence with wrap
+  handling, a jitter buffer with reordering, gap timeout and packet-loss
+  concealment, a voice-activity gate, and a mono sample ring. No networking and
+  no engine reference, so it unit tests and runs in a console tool.
+- Added capture to the audio contract as `IAudioCapture` +
+  `IAudioCaptureProvider` (kept off `IAudioEngine`, so a playback-only backend
+  still compiles). `OwnAudioEngine` implements it over
+  `AudioEngine.OpenBufferedInputStream`; `NullAudioEngine` returns a silent,
+  wall-clock paced stream for headless runs and tests.
+- Added a raw voice channel to the LiteNetLib transport. Voice frames bypass
+  `MessageDTO`, BSON and `NetworkCables`: they travel on channel 2 with
+  `DeliveryMethod.Sequenced`, and the host relays them to the other clients
+  (star topology) after rewriting the claimed speaker id with the connection's
+  authenticated id.
+- Added `VoiceSystem` (`V12-Engine/Core/Audio`), registered as `"VoiceSystem"`.
+  Capture, encode, decode and playback run on their own threads, off the fixed
+  step; the game tick only creates channels and writes gain/pan.
+- Added `VoiceSpeakerComponent` (a network-fed audio source, positioned like any
+  other emitter) and `VoiceMicrophoneComponent` (enable, mute, push-to-talk,
+  gain, gate). The listener stays `AudioListenerComponent`, so the scene model
+  is the Unity one: a listener hears speakers.
+- Extracted the distance-attenuation and pan maths into `AudioSpatialMath`, now
+  shared by `AudioSystem` and voice so a speaker two metres away behaves like a
+  clip two metres away.
+- Fixed LiteNetLib channel configuration: `NetManager.ChannelsCount` defaults to
+  1, so every send on channel 1 (unreliable state) was silently dropped and any
+  higher channel threw. Both `NetworkHost` and `NetworkClient` now enable three
+  channels. This also fixes existing unreliable world updates, which were never
+  leaving the process.
+- Voice is unencrypted (trusted session) and has no echo cancellation. Use a
+  headset; see [`VOICE.md`](VOICE.md).
+
+### Simulating users for vehicles, and the OwnAudio native copy
+
+- `V12.Vehicle` now follows the per-element simulating-user model:
+  - `VehicleComponent` stays `SimulationScope.Simulator` for forces and the
+    local wheel pose.
+  - New `VehicleVisualComponent` is `Replica` and applies synced wheel steering,
+    compression and spin on followers.
+  - New `VehicleAuthorityComponent` is `Everywhere`; it claims the chassis for
+    the local driver when they enter the driver seat and releases it on exit.
+    It is the vehicle equivalent of the grabber's claim.
+  - `SurfaceZoneComponent` is `Everywhere`, so clients register their follower
+    ground bodies in the surface catalog too.
+  - The vehicle publishes absolute visual state at 20 Hz (one steer angle, four
+    compressions, one spin angle) so a lost packet cannot make a replica drift.
+  - `VehicleBuilder` assigns the chassis a stable `Uid` if it has none, which is
+    required for delegation. A WorldML car must author `uid`.
+  - `VehicleComponent.OnAttach` adds the authority and visual companions when
+    they are missing, so builder, WorldML and code-spawned cars all work.
+  - `SimulationAuthority` is now public and gained `IsLocalSimulator`, so
+    gameplay packages can reuse the grabber's claim/release logic.
+- Fixed the NovaV2 editor build leaving `ownaudio_ffi.dll` in the NuGet package:
+  Godot editor builds are RID-less, so native package assets were not copied to
+  `.godot/mono/temp/bin/Debug`. The audio engine then failed with
+  `DllNotFoundException: ownaudio_ffi`. `NovaV2.Host` now copies the current
+  RID's OwnAudio native tree next to the host assemblies. The exported renderer
+  already had the DLL, which is why that path kept working.
+- `OwnAudioSharpVersion` is a root MSBuild property shared by
+  `V12.Audio.OwnAudio` and the host copy target.
+
+### Vehicle package, seats and cylinder meshes
+
+- Added `V12.Vehicle` (`Finite.V12.Vehicle`), a renderer-agnostic package that
+  builds on `V12-Engine`, `V12.Physics` and `V12.Basic`:
+  - `VehicleComponent` is the composition root; `WheelComponent` carries one
+    wheel's mount, suspension, steering, drive/brake share and tire preset.
+  - `VehicleDynamics` is a testable raycast-suspension model: spring-damper
+    suspension, friction-circle tire forces, combined lateral/longitudinal
+    slip, handbrake grip loss, anti-roll, downforce and drag.
+  - `TirePresets` (street, sport, slick, drift, offroad, ice, ...),
+    `SurfacePresets` (asphalt, concrete, rubber, grass, gravel, snow, ice,
+    slippery, ...), `TransmissionPresets` (street5, race6, buggy4, electric,
+    kart) and `VehiclePreset` recipes (sedan, sport, drift, buggy, kart, van).
+  - `SurfaceZoneComponent` and `VehicleSurfaceCatalog` map a ground physics
+    body to a surface without scanning the world.
+  - `VehicleBuilder` spawns a chassis, four wheels, an open cockpit, lights and
+    a driver seat; the add-wheel/add-seat helpers stay public for custom cars.
+  - `DesktopVehicleInputSource` binds keyboard and pad to the same intent;
+    `NullVehicleInputSource` and `RemoteVehicleInputSource` cover headless
+    tests, replays and network drivers.
+- Added `SeatComponent`, `SeatMotionMode` and the player command/body support
+  needed to sit a `PlayerRigComponent` on a carrier:
+  - `PlayerCommand` gained an absolute position/orientation override, so a
+    seated mode still leaves the body step as the only writer.
+  - `PlayerBody` gained an optional full orientation; seated players inherit a
+    vehicle's pitch and roll.
+  - `PhysicsBodyComponent.SuspendSimulation()` releases the backend body while
+    an occupant owns the element pose, and resumes by recreating it from the
+    element transform.
+- Added `IPhysicsBackend.Raycast(ray, ignoreBody, out hit)`, with a default
+  fallback and a Bepu implementation. Vehicle wheel probes start inside the
+  chassis collider and must ignore it.
+- `MeshComponent` now generates real cylinder geometry instead of falling back
+  to a box. Vehicle wheels use `CylinderMesh` directly as well.
+- `PlayerViewRigComponent` and `PlayerMotorComponent` now resolve their body in
+  a C# scene where root elements are siblings, not only inside a parsed WorldML
+  root. This fixes the named-body lookup for scene builders.
+- Added `V12-Samples/VehicleDemo`: a dusk test yard with asphalt, ice, rubber,
+  concrete, gravel and oil surfaces, slalom cones, two ramps and four preset
+  cars. F seats the player; the vehicle's driver gate keeps empty cars parked.
+
+### WorldML schema
+
+- Added `Docs/worldml.xsd`, an XSD 1.1 schema generated from all `ComponentBase`
+  types in the engine modules (142 at the time of writing). It validates the
+  `World` root, `Element`, `LocalTransform`, templates, the canonical
+  `<Component type="...">` form through XSD 1.1 `xs:alternative`, and the terse
+  `<MeshComponent ...>` form. Unknown component types fall back to `xs:anyType`,
+  and component child blocks are skipped, so new assemblies keep loading.
+- The schema accepts both the serializer's PascalCase properties and the
+  camelCase spelling older templates use (`ColorR` and `colorR`), plus
+  parser-only input aliases such as `MeshRendererComponent.Mesh`. Element
+  attributes are strict unless `template=` is present; a template element
+  accepts any extra attribute as a `${key}` override.
+- Added `tools/WorldMLSchemaGen`, the reflection-based generator behind the
+  schema. Run it after adding or changing a component; `--probe <dir>` adds a
+  game assembly that defines its own components. XSD 1.1 is required because
+  .NET's `System.Xml.Schema` only implements XSD 1.0.
+- Corrected the `List<string>` examples in `WORLDML.md`,
+  `COMPONENT_REFERENCE.md` and `BUILDING_GAMES.md`: the attribute is named after
+  the property, so `TabsComponent` uses `Tabs="a,b"`, not `Items="a,b"`.
+- The schema accepts the legacy no-op `type` attribute on `<Element>` (the
+  parser ignores it) so existing templates such as
+  `V12-Engine/Templates/Default.xml` keep validating.
+
+### Runtime controls and submit-driven subviewports
+
+- Added `IPerformanceSettings` (`TargetFps`, `VSyncEnabled`), reachable through
+  `GameRoot.PerformanceSettings`. NovaV2 defaults to 60 FPS and accepts
+  `--max-fps <n>`; `0` means uncapped. XR temporarily uncaps the loop so the
+  headset owns pacing and restores the desktop cap when XR stops.
+- `IWindowService` gained `Width`, `Height` and `TrySetResolution` as default
+  interface members, so existing hosts keep compiling. NovaV2 implements them
+  on `GodotWindowService`.
+- Added `GameRoot.Window`, `GameRoot.RendererStatus` and `GameRoot.UiPresentation`
+  convenience properties.
+- Added `IUiPresentation` with `UiScaleMode` (`Stretch`, `DesignSizeCentered`,
+  `KeepAspect`, `KeepAspectCentered`). Changing the mode only changes the
+  presentation rect; the Paper design surface is not re-laid out.
+- Added `RenderTargetUpdatePolicy` to `RenderTargetDesc`. `OnSubmit` (default)
+  makes `NovaV2Renderer` re-arm the submitted frame's viewports and present
+  target with `SubViewport.UpdateMode.Once`; idle frames no longer keep hidden
+  viewports or the UI rendering. `Continuous` preserves the old `Always`
+  behaviour for renderers that need it.
+- `NovaV2Renderer.GetFPS()` falls back to the configured cap instead of a stale
+  Godot frame count, so a capped editor reports its real loop rate.
+- V12 Studio's Game tab now displays the Scene render target instead of
+  rendering the same world a second time, and the editor pins its desktop cap
+  to 60 FPS.
+
+### UI invalidation
+
+- `GameRoot` now separates 3D render invalidation from UI invalidation:
+  `MarkRenderOnlyDirty()` requests a 3D frame without recapturing the UI, while
+  `MarkUiDirty()`/`MarkRenderDirty()` invalidate both. Transform changes use the
+  render-only path, so a moving camera or gameplay object no longer forces every
+  UI element through `CaptureUI()`.
+- `NovaV2Runtime` caches the last `UIFrame` and `PaperFrame`. When only the 3D
+  scene is dirty, it reuses both and skips `CaptureUI()`, `Paper.Apply()` and
+  `Paper.step()`. Pointer/keyboard input, resize, device recovery and UI
+  property changes still invalidate the UI. `UiFrameContext` gained
+  `UiChanged` so the frame producer can reuse world-canvas frames too.
+- UI component property changes are classified automatically: engine UI
+  components (namespace `V12.Components.UI` or category `UI`) and the Origami
+  dock/code-editor components mark the UI dirty; mesh, material, light, camera
+  and other scene components only mark the 3D frame.
+- `Element.AddChild` skips the sibling membership scan for fresh children,
+  removing the quadratic build cost for wide flat UI trees. Component attach
+  uses a cached `ComponentEntryAttribute` lookup and a direct dirty-event call
+  instead of per-add reflection.
+- `ProwlPaperRenderer` now gives Paper a larger atlas and text-layout budget
+  (2048px initial atlas, 2048 layout entries) instead of the toolkit defaults
+  (1024px / 256), and caches parsed `#rrggbb` colors.
+- NovaV2's texture loader rasterizes each monochrome SVG icon once and tints
+  the cached mask per colour, instead of re-reading and re-rasterizing the SVG
+  for every icon/colour pair. World-canvas pointer feeding only invalidates the
+  UI when the pointer actually changes.
+
+### Model import
+
+- Model files are now imported into ordinary scene content instead of a live
+  component. `ModelImporter.Import(parent, path, options)` builds the tree once;
+  the generated elements are persistent, and `ModelInstance` is provenance
+  metadata that can be deleted without removing them. This replaces the old
+  `ModelInstance` rebuild / `NonPersistentComponent` behaviour.
+- Static parts are `StaticMesh` + `MeshRendererComponent` + `MaterialComponent`.
+  `StaticMesh` stores `SourcePath` + `PartIndex`; vertex arrays are runtime data
+  and are not serialized. `MeshRenderer` was renamed `MeshRendererComponent` and
+  keeps the old name as a `[ComponentAlias]`, so existing `type="MeshRenderer"`
+  worlds still load.
+- Skinned parts are `SkinnedMeshComponent` + `SkinnedMeshRendererComponent` +
+  `MaterialComponent`, driven by `SkeletalManagerComponent` +
+  `SkeletalPlayerComponent`. The manager no longer generates or owns part
+  elements. `V12-Samples/SkinnedCharacter` and `V12-Samples/AvatarXR` import
+  their tree from the gamepack.
+- Removed `MeshAsset` and `IModelMaterialSource`; `MaterialComponent` is the
+  single material path.
+- Assimp is now the only model importer, including skins, bone weights and
+  clips. `V12.Skeletal` no longer depends on Prowl.Clay. `SkeletonAsset`,
+  `SkeletalMeshPart`, `SkeletalClipData` and `BoneLocal` moved into the engine
+  (`V12.Components.Renderables`) so the importer can produce them.
+- Embedded model textures are extracted to a per-user content-addressed cache
+  (`%LOCALAPPDATA%/V12/models/v1/textures`, XDG/Library equivalents) and
+  referenced as `v12://cache/models/v1/textures/<sha>.<ext>`. The resolver
+  mounts `cache` automatically and the cache is safe to delete; missing files
+  are re-extracted on the next import.
+- `ModelLoader` now caches one `ModelDocument` per resolved path, shared by
+  every part. `ModelLoader.ClearCache()` drops it after content changes.
+- Added `V12.Architecture.Tests/ModelImportTests.cs` covering static import,
+  skinned import, WorldML round-trip and geometry reload from the source
+  reference.
+
 ### Added
 
+- `V12.Basic.Components.Origami.FileDialogComponent` exposes Prowl's
+  `OrigamiUI.FileDialog` as an ordinary V12 component. It captures into a new
+  `UIWidgetKind.FileDialog` node, so a Paper host can open the shared Origami
+  browser as a modal overlay or draw the same browser inline in the element's
+  own rect. `Mode` (open/save/select folder), `StartPath`, extension `Filters`
+  and `FilterLabels`, `Inline`, `Width`/`Height` and a named `Action` are
+  authored on the component; the chosen path lands in `Result` and the
+  `OnCompleted` delegate. `AutoOpen` lets a WorldML-authored dialog show itself
+  without script code. A dialog placed under a world-space canvas
+  (`CanvasComponent.ScreenSpace="false"`) renders inline in that canvas; world
+  surfaces no longer paint the screen-space modal stack, which previously drew
+  the dialog into the world texture as well as the screen. `V12.Paper.ProwlPaperRenderer` now pumps
+  `OrigamiUI.Modal.Draw`, which is also what makes the dialog visible, and
+  turns an Escape dismissal into a cancel callback.
+  Contract scripts get a new `V12.FileDialog` binding module
+  (`Open`, `Show`, `Cancel`, `IsOpen`, `Result`, `Configure`, `SetInline`,
+  `Attach`), and `V12.Components.AddComponent(id, "FileDialog")` attaches the
+  component without naming the C# type. Covered by
+  `V12.Architecture.Tests/FileDialogCaptureTests.cs`.
+
+- NovaV2 Debug builds embed `V12.MCP.Probe`, the in-game half of V12 MCP. The
+  `Debug` and `ExportDebug` configurations reference the probe and start it from
+  the CLR when a `--mcp*` switch is present, so a packaged run (Android APK,
+  Quest, a release-folder desktop build) can serve the inspector without a
+  `modules/` folder, which `System.IO` cannot see inside a package anyway. A DLL
+  in `modules/` still wins, so a desktop session can test a newer probe without
+  rebuilding the host; the embedded copy stays inert without a switch; and
+  `ExportRelease` carries neither the reference nor the code
+  (`-p:V12EmbedMcpProbe=true` opts a release build in). The host now recognises
+  any `--mcp-*` switch, not just `--mcp`, as the request to start it.
+  `docs/BUILDING_FOR_ANDROID.md` gains an MCP section with the two preset
+  settings a device needs: `permissions/internet=true` (Android requires it for
+  any socket, including a loopback listener) and a fixed
+  `--mcp-token`/`--mcp-port` pair for `adb forward`, because the handshake file
+  lands in app-private storage the desktop client cannot read.
+
+- The engine loop is host-fed. `GameRoot.RenderPipeline` takes an
+  `IRenderFramePipeline`, and `V12Tick` calls it once after the fixed-step
+  update; the engine no longer resolves a renderer or builds a packet/UI feed
+  itself. `IRendererStatus` is the optional probe surface (`GetFPS`,
+  `GetAllInfo`, screen size, `LockMouse`) kept separate from the frame
+  contract. NovaV2 assigns itself as the pipeline; a snapshot backend can use
+  the same hook to apply `GameRoot.CaptureFrame()`. `GameRoot.BuildRenderPacket()`
+  keeps the packet DTO available to hosts that still want it.
+
+- `V12-Samples/SpaceFlight` accepts a gamepad as well as the keyboard. The
+  single `InputActionMap` now binds pad sources beside the existing keys: left
+  stick yaw/pitch, right stick chase-camera pan/tilt, LB/RB roll, RT
+  proportional thrust, A/B prograde/retrograde burns, X attitude cycle, Y
+  camera toggle, d-pad left/right time warp and up/down zoom, Back orbit reset.
+  Sticks pass through a per-axis 0.18 deadzone
+  (`SpaceFlightInputComponent.ApplyDeadzone`) that rescales the surviving
+  travel, so a resting pad cannot drift the ship, and `Update` negates pad Y
+  against the `W`/Up convention. `ApplyThrust` takes a 0-1 level so the trigger
+  throttles the engine without changing the Space full-throttle path,
+  `ThrustPlumeComponent.Level` scales the exhaust cone to the same value,
+  `ApplyZoom` centralises the wheel and d-pad notches, and the sample README
+  documents the pad map.
+- Physics is instrumented for Tracy end to end, so a frame can be split between
+  the Bepu step and the engine-side body sync. `PhysicsService.Step` breaks out
+  force flush, the per-substep gravity snapshot, damping/rotation locks,
+  `Simulation.Timestep`, ground probes and trigger pairs; body and shape
+  creation/destruction and raycasts get their own zones; and the shared player
+  rig, grabber and view rig report under the same `Physics.*` band
+  (`V12Profiler.Colors.Physics`). Plots cover body/static/trigger counts, substep
+  count, ground-probe count and mesh-collider triangle count.
+  `V12Profiler.BeginZone` now caches Tracy source locations per call site, so the
+  new zones cost one dictionary lookup instead of an allocation per call and no
+  longer grow Tracy's source table every frame. `docs/WORKING_ON_V12.md` gains a
+  Profiling section listing the zones and plots.
+- `Docs/WORLDML.md` is the complete WorldML reference: document and root rules,
+  the three component dialects and their type-resolution order, every property
+  source (attributes, `<Property>`, leaf children, `<Value>` blocks, list blocks,
+  reference selectors with `#`/`[n]`/`@uid` forms), template overrides and
+  `${key}` behaviour, transform parsing including the Euler-degrees and legacy
+  quaternion forms, serializer round-trip rules, and hot reload. Built from
+  `WorldMLParser`, `WorldMLSerializer` and `WorldTemplateProvider`, so it records
+  the actual behaviour (two claims in `WORLDML_BINDINGS.md` were stale: scalar
+  public fields *are* set, and a custom component `name` *is* written back).
+  `BUILDING_GAMES.md` §4 now summarises it and links it.
+- `Docs/CONTRACT_TIME_AND_CALENDARS.md` covers in-universe date-time for Contract
+  scripts: why the shipped `DateTime.Now()`/`Time.Now()` bindings are wall clock
+  and unusable in simulation, the integer `SimulationTick` to Gregorian
+  derivation (exact 5,184,000 ticks/day at 60 Hz, constant epoch,
+  `DateTimeKind.Unspecified`), warp/pause/replay behaviour, the per-peer
+  `SimulationTime` gap for co-op, and two ways to expose the clock to scripts.
+  `BUILDING_GAMES.md` determinism rules gain the matching rule 9.
+- `tools/pack-v12-contract-bindings.ps1` builds `V12.Bindings` and packs the
+  engine assemblies it needs into a bindings-only `V12.Bindings.coi`
+  (`ccl pack --bind`, empty `modules`, seven `bindings/*.dll`), verifies the
+  manifest and binding count by reopening the archive, and can `ccl install` it
+  into a game project so `V12.World`/`V12.Components`/`V12.Assets`/
+  `V12.Registry`/`V12.Script`/`V12.Log` resolve with no `--bind`.
+  `Docs/CONTRACT_BINDINGS_PACKAGE.md` documents the artifact, the module
+  inventory, and the two known blockers: the `vcsdk new` template's
+  `import V12.Core` style needs facade modules that `ccl bindgen` cannot
+  currently produce for `V12.dll` (missing `Origami` on the probe path), and
+  raw bindings-only packages are fixed at version `1.0.0`.
+- `vcsdk new net --language <cs|vb|fs|gs>` scaffolds a C#, Visual Basic, F# or
+  G# game pak, each with its own bundled template (`net`, `net-vb`, `net-fs`,
+  `net-gs`) and project file (`.csproj`, `.vbproj`, `.fsproj`, `.gsproj`).
+  `DotnetLanguage` is the single descriptor for the language's project and
+  source extensions, so `vcsdk build`, `pack` and `serve` discover and watch all
+  four. Packing stays language-agnostic because every project publishes through
+  `dotnet publish`; `--live-scripts` is rejected for anything but C#, since the
+  renderer's load-time compiler is Roslyn C#. The G# template pins
+  `Gsharp.NET.Sdk/0.5.767`.
+- V12 MCP now discovers the probe's handshake file automatically. With no
+  `V12_MCP_TOKEN`, the client reads `%TEMP%/v12-mcp/probe-*.json`, ignores dead
+  or reused PIDs, matches an explicit `V12_MCP_URL`/`V12_MCP_PID`, and refuses
+  with the candidate list when several games match. An explicit token still
+  wins, and a 401 makes an auto-discovered client reread the handshake once
+  before failing.
+- V12 MCP secures network binds with TLS. A non-loopback probe bind generates a
+  per-process self-signed certificate, advertises the public certificate and its
+  SHA-256 pin in the handshake, and refuses plaintext unless both `--mcp-no-tls`
+  and `--mcp-allow-insecure` are passed. The client pins that certificate instead
+  of trusting a CA. Loopback stays HTTP unless `--mcp-tls` is passed.
+- `find_lights` and a `kind` filter (`light`, `mesh`, `camera`) match a
+  component family, so point, spot and generic lights are all reachable without
+  guessing `GenericLightComponent`. `find_lights` uses `components=types`, which
+  returns component identity without property bags.
+- MCP snapshots are compact by default: the derivable 4x4 `worldTransform` is
+  omitted, an empty `uid` is omitted, and `components=types` omits property
+  bags. `get_element(full=true)` and the probe's `full=true` add the matrix back.
+- MCP component property values are now plain JSON where the type is obvious:
+  `"Shape": "Box"`, `"IsTrigger": false`, `"Width": 1`. Vectors, quaternions,
+  references and collection counts stay structured (`{x,y,z}`, `{x,y,z,w}`,
+  `{"element": id}`, `{"list": count}`), and the probe still accepts the old
+  `{kind, flag, number, text}` value shape on commands. `get_tree` and
+  `find_elements` also show `uid=<guid>` for pinned elements.
+- The V12 inspector API (`/v1/inspector/*`) backs the mobile inspector:
+  screenshots, tap-to-inspect (`IViewportRegistry` + `SceneQuery`), renderer
+  applied-state beside the V12 element, performance, logs/timeline, watches,
+  named snapshots and diffs, wait/step, journal-backed undo/revert/export, and
+  preview-first token-redacted bug bundles. Matching MCP tools mirror the routes.
+- Inspector screenshots capture the composed root viewport instead of the
+  UI-only overlay, report `width`/`height`/`blank`, and `get_screenshot` returns
+  an MCP `image/png` content block so image-capable clients show the frame.
+  `pick_element` excludes the active camera's own player body and camera element
+  by default (`includePlayerBody=true` opts in); held objects stay pickable.
+- Inspector input data is filtered by default: the timeline deadzones and
+  deduplicates axis samples, keeps one return-to-zero edge, and `raw`/`inputs`
+  select the old behaviour. Bug-report inputs are opt-in and use the same
+  filter, so raw axes no longer dominate the bundle.
+- `get_performance` labels which clock produced each timing and samples the
+  merged report every 500 ms, adding `min`/`avg`/`max`/`worst` history for frame,
+  FPS, update/fixed-step, physics, GPU, allocation and draw calls.
+  `get_render_state` reports emission enabled, colour, energy, operator and
+  texture (plus blend mode) so a rainbow or over-bright material is diagnosable.
+- A scene command that omits `worldId` now writes the resolved world id back
+  onto itself, so the journal, replay and `export_changes` show the world that
+  was actually changed instead of an all-zero Guid.
+- `IRenderCapture` and `IRendererInspection` in `V12.Rendering` let a backend
+  expose frame readback and the transform/material it actually applied. NovaV2
+  implements both; requests are drained on the Godot main thread through
+  `ProcessDebugRequests`.
+- `RecentLogSink` keeps a bounded in-memory log tail stamped with the simulation
+  tick, and `GameRoot.CaptureEnginePerformance` exposes update/fixed-step timings
+  and managed memory. `IPerformanceStats` lets a host add frame/FPS/physics/
+  draw-call and video-memory metrics; NovaV2 implements it from Godot monitors.
+- `GameRoot.RequestFixedSteps` queues exact fixed steps for the host update,
+  including while paused, so `step_ticks` and "advance N ticks" never re-enter
+  the simulation from an HTTP thread.
+- NovaV2 accepts `--fps-log` as a command-line flag, in addition to the
+  `V12_FPS_LOG=1` environment variable. Android apps have no shell environment,
+  so the flag can be set in the export preset's `command_line/extra_args` to get
+  `[FPS]` avg/max CPU, wall time and managed allocation per frame in logcat.
 - `V12.Host` (`Finite.V12.Host`): a renderer-agnostic host that owns pak
   selection and the `GameRoot` lifecycle, so renderer backends no longer load
   games. `V12PakResolver` picks the archive in a fixed order (explicit path, dev
@@ -29,6 +743,120 @@ All notable engine and tooling changes. The gameplay-facing rules live in
   nothing changes for small games. Each part's `bytes` and `sha256` are recorded
   in `game.json` (`partInfo`) as the writer streams it; `V12PakParts.Verify` and
   `V12HostOptions.VerifyParts` use them for integrity and resumable delivery.
+- Pak load diagnostics: `V12PakLoadResult.Diagnostics` carries structured,
+  actionable entries with a detail and a fix hint (`V12PAK101` bad `bin/`
+  dependency, `V12PAK102` bad gamepak DLL, `V12PAK103` C# compile failure,
+  `V12PAK105` missing dependency, and peers). A fatal load throws
+  `V12PakLoadException` with the same structure. `V12Host` logs them and exposes
+  them, and NovaV2 forwards them through `GD.PushWarning`/`PushError`, so a
+  headset log names the DLL and what to check.
+- NovaV2 renders those diagnostics on screen as well as in the log: a contained
+  text panel in flat mode and a world-space label attached to the headset camera
+  in XR. `F8` toggles it, and it dismisses itself after 30 seconds.
+- `NovaV2Runtime` delegates pak selection, loading, shader registration and the
+  pak cache to `V12.Host`. The renderer assembles its own backend, presentation,
+  input and XR services, then asks the host to run the game.
+- `NovaV2` is split along the renderer boundary. `NovaV2.Shared` now contains
+  only the Godot backend and presentation host and references just
+  `V12-Engine` + `V12-Rendering`. The runtime loop, pak selection, input bridge,
+  audio, Paper UI, XR and hot reload moved to `NovaV2.Host`.
+- Engine-side inverse kinematics: `SkeletalIk.SolveCcd` is a backend-neutral CCD
+  solver over parent-space bone transforms, and `SkeletalIKComponent` binds named
+  chains to ordinary target elements. `SkeletalManagerComponent.PoseUpdated`
+  fires after the animation sample so IK writes survive the next frame.
+  `V12-Samples/AvatarXR` loads CesiumMan and solves its arms and neck toward the
+  XR head and hand elements, so the player can wear the model. The renderer only
+  receives the solved bone transforms.
+- `SkeletalIk.SolveTwoBone` adds an analytic two-bone solve with a pole
+  direction, so elbows and knees stop taking an arbitrary CCD bend plane.
+  `SkeletalIKComponent` chooses it for arm/leg chains, keeps CCD for the neck,
+  auto-scales the avatar to the headset eye height, supports a floor offset and
+  can swap hand chains for a mirrored model.
+- `SkeletalIk.SolveFabrik` adds FABRIK on the same parent-space transforms. It
+  solves joint positions with backward/forward passes, fixes segment lengths by
+  construction and keeps the incoming bend plane, so long chains such as a spine,
+  neck or tail settle in fewer passes than CCD without stretching.
+  `SkeletalIKComponent.Solver` selects `Ccd`, `TwoBone` or `Fabrik` per rig. Chain
+  resolution now verifies that each bone is a child of the previous one and logs
+  the broken link instead of silently skipping the solve.
+- `SkeletalPoseSolver` composes a skeleton once per frame, solves every chain
+  against that one model-space pose, then writes the parent-space locals back
+  once. `SkeletalIKComponent` now drives the neck and both arms through it
+  instead of composing and writing three times, so later chains see the bones
+  earlier solves moved. Scratch arrays are reused, so a steady-state solve does
+  not allocate.
+- `V12.Basic.Player.PlayerRigComponent` is the one-player composition root:
+  `PlayerIntent` from exactly one `IPlayerInputSource` (desktop, XR, remote,
+  replay or `NullInputSource`), through exactly one `IPlayerMotionMode` (walk,
+  fly, swim, climb, seated, vehicle), to one `PlayerBody` write.
+  `RemoteInputSource` carries intent from the network and runs the same local
+  pipeline, so a remote player is a data source rather than an inactive rig.
+  Tests cover null input, remote intent, mode transitions and the single
+  transform write.
+- Shared player input sources and the first motion mode: `DesktopInputSource`,
+  `XrInputSource`, `RemoteInputSource`, `NullInputSource` and
+  `WalkMotionMode`, with `PlayerRigComponent` flags (`XrInput`, `DesktopInput`,
+  `NullInput`, `Walk`) so a scene can declare `XrInput="True" Walk="True"`.
+  `HelloXR` and `AvatarXR` now use the rig for movement; their controllers keep
+  only game verbs.
+- Player command and body-step split: `PlayerCommand` (`DesiredVelocity`,
+  `Force`, `Impulse`, `Jump`) and `IPlayerBodyStep` with `KinematicBodyStep` and
+  `PhysicsCharacterBodyStep`. `IPlayerMotionMode.Tick` now emits a command
+  instead of writing the body, and `WalkMotionMode` follows that contract.
+  `PlayerRigComponent` exposes `BodyStep`, `PhysicsBody` and `JumpSpeed`, and
+  resolves the owner's `PhysicsBodyComponent` lazily. This is the seam the
+  prediction overlay and Boneworks-style physics will use; see
+  [`PLAYER_PHYSICS_AND_PREDICTION.md`](PLAYER_PHYSICS_AND_PREDICTION.md).
+- `WalkMotionMode` now shapes desired velocity with ground and air acceleration,
+  friction and jump instead of snapping to full speed. Body steps are split into
+  `Read` (before the mode) and `Apply` (after it), so a physics mode sees the
+  current body state, including `IsOnFloor`, before deciding to jump.
+- `ComponentEntryAttribute.ExclusiveGroup` enforces cross-type exclusivity on an
+  element, which `SingleInstance` cannot do (it only covers one type). The check
+  lives in `V12.Components.ComponentRules.EnsureExclusiveGroup` and runs from both
+  `Element.AddComponent` and the `IWorldElement` default, so WorldML, scene
+  commands and network sync all respect it. A scene with two claimants fails at
+  load with the group name in the message. `CSharpComponentRegistry.TypeEntry`
+  exposes the group for the Add Component menu. `PlayerRigComponent`,
+  `PlayerMotorComponent` and `LocomotionComponent` share the `PlayerMotion` group,
+  so a half-migrated player cannot hold a rig and a legacy mover at once.
+- Physical walk on a dynamic rigid body: `PhysicsDynamicBodyStep` accelerates
+  toward the desired velocity with an impulse capped by `GroundAcceleration` /
+  `AirAcceleration`, jumps with an upward impulse and leaves contacts and gravity
+  to the backend. `PlayerRigComponent` picks it when the owner's body is not a
+  character controller, so `PhysicsBody="True"` works for both. `IPlayerBodyStep`
+  gained `WritesBodyTransform`: a physics step returns false
+  because `PhysicsLocomotionSystem` syncs the element from the post-step pose,
+  and the rig no longer overwrites that with a pre-step read. `PlayerRigComponent`
+  gained `ExternalVelocity` (carrier/platform velocity added to the mode output)
+  and `Physics`/`PhysicsComponent` accessors. `ExternalVelocity` is the surface
+  velocity under the player: the rig copies it to `PlayerBody.CarrierVelocity`
+  and the walk mode shapes relative to it, so a moving platform carries the
+  player instead of compounding with its own velocity.
+- Dynamic bodies can report grounded state: `PhysicsBodyDesc.GroundProbeDistance`
+  and `PhysicsBodyComponent.GroundProbeDistance` configure the downward probe that
+  feeds `IPhysicsBody.IsOnFloor`. It defaults to the old behaviour (character
+  controllers probe half their height plus 0.15m, dynamic bodies do not probe), so
+  a dynamic character capsule must opt in before it can jump or read a platform
+  carry condition.
+- The split player is now the sample shape. `PlayerViewRigComponent` carries the
+  desktop camera, XR origin, hands and room-scale travel for a body that lives on
+  another element, so the rig can sit on the simulated capsule. It reads the
+  rig's yaw and pitch and its `Body`, and never writes the body. `AutoInputSource`
+  picks the XR controllers when `XRTrackingService` is registered and the
+  keyboard/mouse otherwise, still as one exclusive source. `PlayerIntent` gained
+  `LookDelta` (mouse travel in radians) next to `Look` (a held-device rate), and
+  the rig gained `ViewPitch`, `AddTrackedOffset`, `ResetToSpawn`,
+  `ResetRequested`, `FallResetHeight` and `IsXr`. `PhysicsPlayground` migrated to
+  a dynamic capsule on the rig: the legacy `PlayerMotorComponent` and
+  `LocomotionComponent` are gone from the scene, the platform carry feeds
+  `ExternalVelocity`, and the ground probe is on so jump works.
+- Player look input is split by device kind: `PlayerIntent.Look` is a held-device
+  rate (keys, sticks) and `PlayerIntent.LookDelta` is mouse travel in radians.
+  `DesktopInputSource` fills both, so desktop look is no longer frame-rate
+  dependent. `XrInputSource` normalises the right stick above `TurnDeadzone` and
+  leaves the rate to the rig's `LookSpeed`; jump is sampled on press, not while
+  held, so a dynamic capsule cannot autohop.
 
 - `V12PakLoadResult.Unload()` is the inverse of loading a pak. It closes the
   pak's world sessions (or detaches the trees when a world was never focused),
@@ -649,6 +1477,28 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ### Changed
 
+- `GameRoot.Update` consumes debugger-requested fixed steps on the host thread
+  before the real-time accumulator, so pausing and stepping do not race the
+  HTTP tool. `ConfigureLogging` always attaches the bounded recent log sink.
+- Element `uid` stays an optional authored identity. Runtime elements such as
+  the Physics Playground's `Sun`, `Fill`, `Player`, `HudStatus` and `WorkLight`
+  intentionally keep `Guid.Empty` and are addressed by `id`; the MCP snapshot
+  now omits the empty value instead of printing an all-zero GUID for every loose
+  prop. `SceneIntrospectionTests` pins that contract.
+- The V12 render path no longer rebuilds shared work every frame. NovaV2 keeps
+  one duplicated material per draw item and reapplies only its override values,
+  instead of duplicating the shared Godot material per object per frame.
+  `RenderFrameProducer` caches built-in material handles and override tables per
+  element, `PaperUiDrawBuilder` caches UI meshes and materials by content hash,
+  and the resource cache can `TouchMesh`/`TouchMaterial` a retained handle so
+  eviction does not invalidate it. On the PhysicsPlayground desktop capture this
+  cut the render path from about 1.8 ms and 120 KB of allocation per frame to
+  about 0.4 ms and 60 KB before the UI cache, and the UI cache removes the
+  remaining per-frame mesh rebuild for a static HUD.
+- NovaV2 enables fixed foveated rendering (level 3, dynamic) on mobile XR
+  runtimes. Quest-class headsets are fill-rate bound at panel resolution; a
+  runtime without the extension logs that foveation is unavailable and keeps the
+  session running.
 - `WorldSession.SimulateReplicaComponents` is now `SimulateRemoteWorld`, because
   it gates the whole client-side tick pass for a remote world (owned elements and
   replica-only components), not just components.
@@ -914,6 +1764,18 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ### Removed
 
+- The legacy `V12.Core.Interfaces.IRenderer` and everything the engine loop did
+  with it: `GameRoot.renderer`/`uiRenderer`, the `"IRenderer"`/`"IUIRenderer"`
+  registry resolution in `Initialize`, and the packet/UI build and `step()`
+  calls in `V12Tick`. `V12.Host` no longer registers a renderer under the old
+  key (it would have cast a `V12.Rendering.IRenderer` to the deleted interface)
+  and `IsHeadless` reports whether a pipeline is attached. NovaV2's runtime is
+  the reference `IRenderFramePipeline`; TwoDog-style snapshot hosts can assign
+  their own. MonoGame and Rockstar keep their existing renderer classes and now
+  call `BuildRenderPacket()` from their host loop. Docs updated in
+  `Docs/RendererContract.md`, `Docs/BUILDING_A_RENDERER.md`,
+  `Docs/RENDERER_CHECKLIST.md`, `Docs/ARCHITECTURE.md` and `NovaV2/README.md`.
+
 - The dead client-grab path: `PhysicsBodyComponent.ClientHeld`, `HeldPosition`,
   `HeldRotation`, `LastGrabMoveMs`, its `[Remote] Grab/GrabMove/Release` methods,
   and the `ClientHeld` branches in `PhysicsLocomotionSystem`. Session links never
@@ -928,6 +1790,154 @@ All notable engine and tooling changes. The gameplay-facing rules live in
   `RenderViewComponent` entries now.
 
 ### Fixed
+
+- XR tracked heads and hands no longer render through fixed-step
+  interpolation. `Element.InterpolateRenderPose` (also on `IWorldElement`) lets
+  the host mark a pose it writes every rendered frame; a direct element uses its
+  exact local pose and composes against the exact parent world. NovaV2XRService
+  marks the head and both hands direct while XR is active and restores them when
+  it stops. Before this, the hands were blended from the two fixed-step snapshots
+  taken around the last tick, so on a 72/90/120 Hz headset or panel (Quest,
+  Android, Steam Frame) they visibly trailed the headset by a frame or two and
+  jittered whenever the render and simulation rates did not line up.
+- NovaV2 now re-publishes XR controller buttons and axes after every fixed step,
+  not only once per rendered frame. `InputActionMap` drops host-published name
+  axes at the end of each fixed step, so a frame that ran two steps read a
+  released trigger and a centred stick on the second one. That is what made XR
+  movement stutter and input feel a frame late on high-refresh devices, and it
+  made a trigger-only grab (a runtime that does not publish `<side>_trigger_click`)
+  grab and release itself on the next step, which read as the hovered box
+  flashing and never staying in hand. `GrabberComponent.ReleaseGraceTime`
+  (default 0.05 s) is the belt to that braces: a held body is not dropped until
+  the trigger has read released for the whole window, so one zeroed step cannot
+  bounce a grab.
+- `GrabberComponent` latches the grab press instead of reading only the held
+  state. A click or trigger tap that goes down and back up between two fixed
+  steps now still grabs (the next step drops it, as a tap should), so desktop
+  mouse picks and quick XR trigger taps no longer fall through on a slow or
+  uneven frame. XR aim is also resolved while the trigger is up, so the shared
+  laser, the HUD prompt and the sample highlight show what is under the hand
+  before the player commits.
+- `GrabberComponent.AimGraceTime` (default 0.08 s) keeps the last aim through a
+  single missed raycast. Pointing at a crate no longer blinks its highlight when
+  one cast in a run misses; a real look-away still clears inside the window.
+- The patched-conic gravity field now carries a source's `FrameAcceleration`.
+  A planet on a scripted track is kinematic, so the physics backend never
+  accelerates it; the ship inside its SOI was left with a world-space tangent
+  velocity and drifted outward instead of staying with the planet. The
+  SpaceFlight scene publishes each `PlanetOrbitComponent`'s centripetal
+  acceleration into its gravity source, and the patched frame applies the local
+  body's pull plus that frame acceleration. Ancestor tidal gradients are no
+  longer added: the projected conic, reset speed and telemetry all use the local
+  `mu`, so the field and the predicted path now agree. Fields that leave
+  `FrameAcceleration` at zero get the local two-body pull without a frame term.
+- SpaceFlight now clears the backend's default world-down gravity as soon as
+  `BasicRegistry` registers the physics service, instead of relying on the
+  scene build finding a non-null backend later. The live orbit path is back to
+  the committed cinematic behavior: the full conic in the orbit camera, hidden
+  in the close chase camera, where the camera sits on the ribbon's tangent. The
+  float bubble threshold is 100,000 units, so sharing Earth's heliocentric
+  speed no longer rebases the origin several times a second.
+- Spawning an element with a position-only transform no longer produces a zero
+  rotation and zero scale. The introspection `Spawn` op fills identity rotation
+  and unit scale when the deserialized `TRS` still has its zero defaults, writes
+  the normalized pose back to the command for the journal, and `spawn_element`
+  now sends a complete position/rotation/scale transform.
+- V12 MCP failures now carry the probe's reason instead of a generic invocation
+  error. Read-only 403s, missing receipt ids, refused writes
+  (`accepted: false`) and transport/TLS failures return an `isError` tool result
+  naming the op, request id and cause; the probe also answers unhandled route
+  exceptions with a JSON `error` instead of closing the connection.
+- NovaV2's Android host now defaults to sensor landscape
+  (`display/window/handheld/orientation=4`), so a phone held in either
+  landscape direction, including a clamp-style USB controller, stays upright.
+  The previous fixed landscape orientation was upside down in one of the two
+  landscape positions.
+- `DesktopInputSource` now accepts gamepad input alongside the keyboard:
+  left stick moves, right stick looks, A jumps, the left shoulder sprints, X
+  grabs and Y interacts. Movement and look sticks have a configurable deadzone,
+  and the right trigger is a second grab input with a trigger deadzone. The host
+  also refreshes raw pad axes before each fixed step, so a 120 Hz simulation
+  does not read zero movement on the second step of a rendered frame.
+- `GrabberComponent` no longer requires mouse capture for a gamepad grab. The
+  mouse source stays separate, so clicking to focus the window still does not
+  pick up a prop, while a controller can grab on a phone or in a controller-only
+  session. The right trigger, X and the right stick click grab.
+- Emission without an emission map now binds a 1x1 white texture. Some mobile
+  drivers (the PowerVR on the Pixel 10) sampled an unbound emission sampler and
+  produced a rainbow face whenever the aim highlight enabled emission.
+- Clamp controllers that do not report their face buttons in the current HID
+  mode still have playable jump/grab: the left and right stick clicks jump, the
+  left trigger is an analog jump edge, and the right stick click grabs.
+- Paper ships an embedded Open Sans fallback font. Android has no desktop font
+  directories and `EnumerateSystemFonts` returns nothing there, which made
+  `ProwlPaperRenderer.step` throw a `NullReferenceException` and left the HUD
+  with zero meshes. The embedded font removes that platform dependency.
+- NovaV2 lays Paper out at the project's design resolution and stretches the
+  presented UI target to the real drawable. A 390px HUD card stays a readable
+  fraction of the screen on a 420dpi 2424x1080 phone instead of staying 390
+  physical pixels wide, and pointer coordinates are mapped back into the design
+  surface for UI clicks.
+- NovaV2 now finds an embedded Android pak in `res://gamepaks/`, not only at the
+  package root. A pak placed there was exported correctly but never selected, so
+  the host fell through to the demo world: the pak's `"Xr": true` was never read,
+  XR never started, and OpenXR logged `No viewport was marked with use_xr` while
+  the headset stayed black. The embedded descriptor is also checked in
+  `res://gamepaks/`, and a relative `pak` name resolves beside it.
+- `GodotTextureLoader` loads `res://` textures through `ResourceLoader` before
+  falling back to `Image.Load`. An exported build ships the imported `.ctex`, not
+  the source PNG/JPG, so the old path logged `Loaded resource as image file, this
+  will not work on export` and rendered untextured materials on device.
+- The bundled OpenXR action map no longer binds `system/click` on the Quest touch
+  controllers. Meta's runtime rejects that io path with
+  `XR_ERROR_VALIDATION_FAILURE`, which made `suggestBindings` fail for every Meta
+  profile and left controller input dead. The left `menu/click` binding remains.
+- Player forward was `+Z` in `WalkMotionMode`, the opposite of the engine's
+  element-forward convention, so W and XR stick-up walked backwards. Forward is
+  now `(-sin yaw, 0, -cos yaw)` and strafe is derived from it, with yaw seeding
+  matching.
+- Desktop look used `BindAxis` for `mouse_dx`/`mouse_dy`, which clamps to `[-1,1]`
+  and made mouse look effectively dead. Both are delta axes now, and
+  `PlayerIntent.LookDelta` receives the real pixel travel.
+- Platform carry compounded: the walk mode shaped the body's absolute velocity
+  while the rig added the carrier again, so standing still on the mover ramped the
+  player up until it was launched. The carrier is now `PlayerBody.CarrierVelocity`,
+  subtracted before input/friction and added back once.
+- Mouse capture took several clicks. Right-click toggled capture, so every second
+  click released the pointer again, and a click that only focused the window
+  looked like it did nothing. `PlayerViewRigComponent` now captures on press and
+  never toggles; the host releases on Escape and on window focus loss, and
+  `GodotMouseCapture` focuses the window before applying the mode. The desktop
+  `GrabberComponent` also ignores grabs while the pointer is free, so clicking to
+  lock the mouse no longer picks up a prop.
+- `InputActionMap` lost mouse travel: a delta axis kept only the newest event per
+  update, so several motion events from a faster host frame collapsed into one.
+  Delta-bound names now accumulate until the next update; stick axes still take
+  the latest value.
+- XR movement used the rig yaw instead of the head. `PlayerBody.MovementYaw` /
+  `HasMovementYaw` and `PlayerRigComponent.SetMovementYaw` let the view rig pass
+  the tracked head yaw, so a stick push follows where the player looks while the
+  rig yaw still turns the hands. Desktop leaves it unset.
+- XR hands trailed the body. The view rig wrote the floor origin from the rig's
+  pre-physics read; it now re-follows from `GameRoot.OnFixedUpdate`, after the
+  physics step and element sync, so the origin and hands use the simulated pose.
+- XR jump was bound to the left primary only (X on Quest). It now accepts either
+  primary, with the right one first as the old motor had it, and the dynamic step
+  keeps a 0.12s coyote window so a one-frame ground-probe flicker cannot drop a
+  jump.
+- A screen-space `CanvasComponent` is interactive by default, so a HUD with no
+  controls still consumed pointer events over its rect. In fullscreen a stale UI
+  viewport made that rect shorter than the window, leaving a bottom strip where
+  clicks reached the game: capture (right click) only worked there, and clicks
+  over the HUD did nothing. `PhysicsPlayground` marks its HUD canvas
+  `Interactive="false"` (the VoxelPlanet crosshair already did), and `NovaV2Runtime`
+  re-reads the drawable size every tick and frame instead of trusting a resize
+  event, so a fullscreen toggle cannot leave the screen UI short of the bottom
+  edge.
+- XR could start with the view at floor level when the runtime hands out a
+  head-local reference space (no floor). `NovaV2XRService` detects it once from the
+  first valid head pose and lifts the render origin, logging which space it found;
+  a proper floor/stage space is left unchanged.
 
 - Screen-space canvas input no longer leaks to whole-viewport overlays.
   `CanvasComponent.Interactive` is captured on `UINode`, and Paper marks a

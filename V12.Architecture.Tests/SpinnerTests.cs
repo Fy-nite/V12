@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using V12.Basic.Building;
 using V12.Components;
 using V12.Components.Renderables;
@@ -28,7 +28,7 @@ public sealed class SpinnerTests
         element.SetPosition(0, 1, 0);
         var mesh = new BoxMesh();
         element.AddComponent(mesh);
-        element.AddComponent(new MeshRenderer { Mesh = mesh });
+        element.AddComponent(new MeshRendererComponent { Mesh = mesh });
         element.AddComponent(new SpinTestComponent());
         world.AddElement(element);
 

@@ -16,8 +16,9 @@ namespace PhysicsPlayground;
 
 /// <summary>
 /// Sample-specific yard behaviour: HUD, score, triggers, grabber wiring and the
-/// wrist panel. Desktop/XR movement, the camera rig and the ADSR speed envelope
-/// live in the reusable <see cref="PlayerMotorComponent"/>.
+/// wrist panel. Movement lives on the shared <see cref="PlayerRigComponent"/>
+/// (attached to <c>PlayerBody</c>), and the camera/XR origin follow it through
+/// <see cref="PlayerViewRigComponent"/>.
 /// </summary>
 [ComponentEntry("GAMEPLAY", "Physics Playground Controller", SingleInstance = true)]
 public sealed class PhysicsPlaygroundController : ComponentBase
@@ -26,7 +27,8 @@ public sealed class PhysicsPlaygroundController : ComponentBase
 
     private GameRoot? _root;
     private IWorldElement? _owner;
-    private PlayerMotorComponent? _motor;
+    private PlayerRigComponent? _rig;
+    private PlayerViewRigComponent? _view;
     private GrabberComponent? _grabber;
     private PhysicsPlaygroundLevel? _level;
     private IPhysicsBackend? _physics;
@@ -35,7 +37,7 @@ public sealed class PhysicsPlaygroundController : ComponentBase
 
     private bool _grabberHooked;
     private bool _triggerHooked;
-    private bool _motorHooked;
+    private bool _rigHooked;
     private bool _lastXr;
 
     private LabelComponent? _statusLabel;
@@ -60,8 +62,12 @@ public sealed class PhysicsPlaygroundController : ComponentBase
     public override string Name => "Playground Controller";
     public override string Description => "HUD, score, triggers, grabber and wrist panel";
 
-    /// <summary>Live motor readout for diagnostics and MCP probes.</summary>
-    public string InputDebug => _motor?.DebugState ?? "no motor";
+    /// <summary>Live player readout for diagnostics and MCP probes.</summary>
+    public string InputDebug => _rig is null
+        ? "no rig"
+        : $"{(_view?.IsXr == true ? "xr" : "desktop")} " +
+          $"pos=({_rig.Body.Position.X:0.0},{_rig.Body.Position.Y:0.0},{_rig.Body.Position.Z:0.0}) " +
+          $"grounded={_rig.Body.Grounded} pitch={_rig.ViewPitch:0.00}";
 
     // ── Lifecycle ───────────────────────────────────────────────────────────
 
@@ -73,7 +79,7 @@ public sealed class PhysicsPlaygroundController : ComponentBase
         _physics = _root?.PhysicsBackend;
 
         ApplyPalette();
-        EnsureMotor();
+        EnsureRig();
         EnsureGrabber();
         HookTriggers();
     }
@@ -82,7 +88,7 @@ public sealed class PhysicsPlaygroundController : ComponentBase
     {
         UnhookGrabber();
         UnhookTriggers();
-        UnhookMotor();
+        UnhookRig();
         RestoreHighlight();
         base.OnDetach(worldElement);
     }
@@ -113,62 +119,71 @@ public sealed class PhysicsPlaygroundController : ComponentBase
 
     public override void Update(float deltaTime)
     {
-        EnsureMotor();
+        EnsureRig();
         EnsureGrabber();
         EnsureLevel();
         HookTriggers();
 
         if (_grabber != null)
-            _grabber.SetPlayerBody(_motor?.Body);
+            _grabber.SetPlayerBody(_rig?.PhysicsComponent);
 
-        if (_motor != null)
+        if (_rig != null)
         {
-            if (_motor.IsXr != _lastXr)
+            bool xr = _view?.IsXr == true;
+            if (xr != _lastXr)
             {
-                _lastXr = _motor.IsXr;
-                SetHudMode(_lastXr);
-                SetEvent(_lastXr ? "XR tracked" : "Desktop mode");
+                _lastXr = xr;
+                SetHudMode(xr);
+                SetEvent(xr ? "XR tracked" : "Desktop mode");
             }
 
-            // Set the carrier velocity before the motor ticks. The motor folds it
-            // into its own target so a moving platform carries rather than fires.
-            _motor.ExternalVelocity = PlatformCarry();
+            // Set the carrier velocity before the rig ticks. The rig is on
+            // PlayerBody, which updates after this element, so the platform
+            // carries the player in the same tick.
+            _rig.ExternalVelocity = PlatformCarry();
         }
 
         UpdateWristHud();
         UpdateHud(deltaTime);
     }
 
-    // ── Motor / grabber / level ─────────────────────────────────────────────
+    // ── Rig / grabber / level ───────────────────────────────────────────────
 
-    private void EnsureMotor()
+    private void EnsureRig()
     {
-        if (_motorHooked || _owner == null)
+        if (_owner == null)
             return;
 
-        _motor ??= _owner.GetComponent<PlayerMotorComponent>();
-        if (_motor == null)
+        // The view rig is a sibling component, so it may attach after this one.
+        _view ??= _owner.GetComponent<PlayerViewRigComponent>();
+
+        if (_rigHooked)
             return;
 
-        _motorHooked = true;
-        _lastXr = _motor.IsXr;
-        _motor.ResetRequested += OnResetRequested;
+        _rig ??= _view?.Rig
+                 ?? _owner.FindChildByNameRecursive("PlayerBody")?.GetComponent<PlayerRigComponent>();
+        if (_rig == null)
+            return;
+
+        _rigHooked = true;
+        _rig.ResetRequested += OnResetRequested;
+        _lastXr = _view?.IsXr == true;
         SetHudMode(_lastXr);
-        _grabber?.SetPlayerBody(_motor.Body);
+        _grabber?.SetPlayerBody(_rig.PhysicsComponent);
     }
 
-    private void UnhookMotor()
+    private void UnhookRig()
     {
-        if (!_motorHooked || _motor == null)
+        if (!_rigHooked || _rig == null)
             return;
 
-        _motor.ResetRequested -= OnResetRequested;
-        _motorHooked = false;
+        _rig.ResetRequested -= OnResetRequested;
+        _rigHooked = false;
     }
 
     private void OnResetRequested()
     {
-        // PlayerMotorComponent already returned the player to spawn.
+        // The rig already returned the player to spawn.
         _level?.Reset();
         _score = 0;
         _scored.Clear();
@@ -185,7 +200,7 @@ public sealed class PhysicsPlaygroundController : ComponentBase
             return;
 
         _grabberHooked = true;
-        _grabber.SetPlayerBody(_motor?.Body);
+        _grabber.SetPlayerBody(_rig?.PhysicsComponent);
         _grabber.AimChanged += OnAimChanged;
         _grabber.Grabbed += OnGrabbed;
         _grabber.Released += OnReleased;
@@ -222,13 +237,12 @@ public sealed class PhysicsPlaygroundController : ComponentBase
     {
         if (_level?.MovingPlatform is not { } motor ||
             _level.MovingPlatformElement == null ||
-            _motor?.Body?.Body == null ||
-            _motor.Locomotion == null ||
-            !_motor.Locomotion.IsGrounded)
+            _rig?.Physics == null ||
+            !_rig.Body.Grounded)
             return Vector3.Zero;
 
         var platformPosition = _level.MovingPlatformElement.WorldTransform.Translation;
-        var bodyPosition = _motor.Body.Body.Position;
+        var bodyPosition = _rig.Body.Position;
         var half = _level.MovingPlatformHalfExtents;
 
         if (MathF.Abs(bodyPosition.X - platformPosition.X) > half.X + 0.4f ||
@@ -258,14 +272,14 @@ public sealed class PhysicsPlaygroundController : ComponentBase
 
     private void UpdateWristHud()
     {
-        if (_motor is not { IsXr: true, LeftHand: { } hand } || _wristHud == null)
+        if (_view is not { IsXr: true, LeftHand: { } hand } || _wristHud == null)
             return;
 
         var handPosition = PositionOf(hand.WorldTransform);
         var panelPosition = handPosition + Vector3.UnitY * 0.12f;
 
-        var headPosition = _motor.Head != null
-            ? PositionOf(_motor.Head.WorldTransform)
+        var headPosition = _view.Head != null
+            ? PositionOf(_view.Head.WorldTransform)
             : panelPosition + Vector3.UnitY * 0.4f;
 
         var forward = headPosition - panelPosition;
@@ -338,7 +352,7 @@ public sealed class PhysicsPlaygroundController : ComponentBase
         else if (triggerElement.Name == _level?.GateTriggerName)
         {
             var otherElement = FindElementForBody(other);
-            var bodyElement = _motor?.BodyElement;
+            var bodyElement = _rig?.Owner;
             if (otherElement == null || bodyElement == null || otherElement.Id != bodyElement.Id)
                 return;
 
@@ -426,7 +440,7 @@ public sealed class PhysicsPlaygroundController : ComponentBase
         }
 
         int bodies = CountBodies();
-        string status = $"{bodies} bodies  -  {(_motor?.IsXr == true ? "XR" : "desktop")}";
+        string status = $"{bodies} bodies  -  {(_view?.IsXr == true ? "XR" : "desktop")}";
         string score = $"BIN {_score:00} / {_level?.BinTargetCount ?? 0:00}";
 
         SetLabel(_statusLabel, status);

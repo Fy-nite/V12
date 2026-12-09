@@ -21,6 +21,16 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
     private static readonly float[] SpeedLevels = { 0.25f, 0.5f, 1f, 2f, 4f, 8f };
     private const int MaxFixedStepsPerFrame = 8;
 
+    /// <summary>Analog sticks rest a little off centre. Values below this are
+    /// treated as zero so a parked pad cannot slowly spin the ship.
+    /// The host forwards raw stick values; only the legacy named channels
+    /// apply their own deadzone, so the sample does it here.</summary>
+    public const float StickDeadzone = 0.18f;
+
+    /// <summary>Below this trigger level the engine is off, so a resting
+    /// trigger does not leave the plume (and its loop) running.</summary>
+    private const float ThrustThreshold = 0.05f;
+
     public Vector3 SpawnPosition { get; set; }
     public Vector3 SpawnVelocity { get; set; }
     /// <summary>The same source set the telemetry and orbit path use, so a burn
@@ -74,19 +84,41 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
         Console.WriteLine(
             "[SpaceFlight] controls active: [ ] time, B/N burn, C camera, " +
             "T attitude, WASD rotate, Q/E roll, Space thrust, arrows or " +
-            "mouse orbit camera, wheel zoom, R reset.");
+            "mouse orbit camera, wheel zoom, R reset. Gamepad: left stick " +
+            "rotate, right stick orbit, LB/RB roll, RT thrust, A/B burn, " +
+            "X attitude, Y camera, d-pad time and zoom, Back reset.");
     }
 
-    /// <summary>The demo's key bindings, exposed so the sample tests use the same map.</summary>
+    /// <summary>The demo's input bindings, exposed so the sample tests use the
+    /// same map.</summary>
+    /// <remarks>
+    /// Every action answers to a keyboard source and, where one exists, a
+    /// gamepad source. Keys live on the readable action names the prose uses
+    /// (<c>ShipRotate</c>, <c>CameraOrbit</c>); the sticks get their own raw
+    /// axes so the pad's sign convention can be resolved in one place instead
+    /// of by baking an inverted binding into the map.
+    /// </remarks>
     public static void BindDefaults(InputActionMap actions)
     {
+        // Time warp, one level per press. The d-pad mirrors the bracket keys.
         actions.BindButton("TimeSlower", InputKey.OemOpenBrackets);
+        actions.AddButton("TimeSlower", GamepadButton.DpadLeft);
         actions.BindButton("TimeFaster", InputKey.OemCloseBrackets);
+        actions.AddButton("TimeFaster", GamepadButton.DpadRight);
+
+        // Orbit burns are discrete impulses, so they stay on buttons. A adds
+        // velocity and B removes it, matching the prograde/retrograde pair.
         actions.BindButton("OrbitBoost", InputKey.B);
+        actions.AddButton("OrbitBoost", GamepadButton.A);
         actions.BindButton("OrbitBrake", InputKey.N);
+        actions.AddButton("OrbitBrake", GamepadButton.B);
+
         actions.BindButton("CameraToggle", InputKey.C);
+        actions.AddButton("CameraToggle", GamepadButton.Y);
         actions.BindButton("AttitudeToggle", InputKey.T);
+        actions.AddButton("AttitudeToggle", GamepadButton.X);
         actions.BindButton("ResetOrbit", InputKey.R);
+        actions.AddButton("ResetOrbit", GamepadButton.Back);
 
         // WASD is the ship's attitude stick and Q/E roll it. The arrow keys and
         // a captured mouse drag pan and tilt the chase camera around the ship;
@@ -100,6 +132,25 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
         actions.BindButton("CameraLook", "mouse_right");
         actions.AddButton("CameraLook", "mouse_left");
         actions.BindButton("Thrust", InputKey.Space);
+
+        // Gamepad. The left stick flies and the right stick orbits. Both are
+        // read separately because a stick's upward direction is negative while
+        // the matching key (W, Up) is positive; Update() reconciles the sign.
+        actions.BindVector2("ShipStick", GamepadAxis.LeftX, GamepadAxis.LeftY);
+        actions.BindVector2("CameraStick", GamepadAxis.RightX, GamepadAxis.RightY);
+
+        // Shoulders roll the hull. They are plain buttons, so Update() folds
+        // them into the ShipRoll axis alongside Q/E.
+        actions.BindButton("RollLeft", GamepadButton.LeftShoulder);
+        actions.BindButton("RollRight", GamepadButton.RightShoulder);
+
+        // The right trigger is analog thrust; Space still drives the same
+        // action as a full-throttle button.
+        actions.BindAxis("ThrustLevel", GamepadAxis.TriggerRight);
+
+        // D-pad up/down is discrete zoom, the pad equivalent of the wheel.
+        actions.BindButton("ZoomIn", GamepadButton.DpadUp);
+        actions.BindButton("ZoomOut", GamepadButton.DpadDown);
     }
 
     public override void OnDetach(V12.Core.Core.Interfaces.IWorldElement worldElement)
@@ -143,6 +194,28 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
         }
     }
 
+    /// <summary>
+    /// Per-axis stick deadzone. Values inside the resting band read zero and
+    /// the remaining travel is rescaled to the full [-1, 1] range, so a noisy
+    /// pad does not drift the ship but the stick still reaches its edges. Keys
+    /// report exactly 1 and pass through unchanged.
+    /// </summary>
+    public static float ApplyDeadzone(float value, float deadzone = StickDeadzone)
+    {
+        if (deadzone <= 0f)
+            return value;
+
+        float magnitude = MathF.Abs(value);
+        if (magnitude <= deadzone)
+            return 0f;
+
+        return MathF.Sign(value) * MathF.Min(1f, (magnitude - deadzone) / (1f - deadzone));
+    }
+
+    /// <inheritdoc cref="ApplyDeadzone(float, float)"/>
+    public static Vector2 ApplyStickDeadzone(Vector2 stick, float deadzone = StickDeadzone)
+        => new(ApplyDeadzone(stick.X, deadzone), ApplyDeadzone(stick.Y, deadzone));
+
     public override void Update(float deltaTime)
     {
         if (_actions == null) return;
@@ -161,6 +234,17 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
         float yaw = _actions.GetAxis("ShipRotate_X");
         float pitch = _actions.GetAxis("ShipRotate_Y");
         float roll = _actions.GetAxis("ShipRoll");
+
+        // Left stick plus shoulders. The pad's Y axis reads +1 down, while W
+        // (nose up) is +1, so the stick's pitch is negated here; yaw and roll
+        // line up with D/E already.
+        var shipStick = ApplyStickDeadzone(_actions.GetVector2("ShipStick"));
+        yaw = Math.Clamp(yaw + shipStick.X, -1f, 1f);
+        pitch = Math.Clamp(pitch - shipStick.Y, -1f, 1f);
+        if (_actions.GetButton("RollRight")) roll += 1f;
+        if (_actions.GetButton("RollLeft")) roll -= 1f;
+        roll = Math.Clamp(roll, -1f, 1f);
+
         bool manual = MathF.Abs(yaw) > 1e-4f
                    || MathF.Abs(pitch) > 1e-4f
                    || MathF.Abs(roll) > 1e-4f;
@@ -173,7 +257,11 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
         }
         _wasManual = manual;
 
-        bool thrusting = _actions.GetButton("Thrust");
+        // Space is full throttle, the right trigger is proportional.
+        float thrustLevel = MathF.Max(
+            Math.Clamp(_actions.GetAxis("ThrustLevel"), 0f, 1f),
+            _actions.GetButton("Thrust") ? 1f : 0f);
+        bool thrusting = thrustLevel > ThrustThreshold;
         if (thrusting != _wasThrusting)
         {
             Console.WriteLine($"[SpaceFlight] thrust {(thrusting ? "on" : "off")}");
@@ -185,10 +273,13 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
         _wasThrusting = thrusting;
 
         if (thrusting)
-            ApplyThrust(deltaTime);
+            ApplyThrust(deltaTime, thrustLevel);
 
         if (ThrustPlume != null)
+        {
             ThrustPlume.Thrusting = thrusting;
+            ThrustPlume.Level = thrustLevel;
+        }
 
         // Drain the raw pointer travel every update, even while the cursor is
         // free or the cinematic camera is active, so stale motion cannot build
@@ -244,40 +335,63 @@ public sealed class SpaceFlightInputComponent : ScriptableComponent, IInputHandl
             }
         }
 
-        // Wheel zoom is discrete: one notch is one step, so it does not get
-        // stretched by the simulation time scale. Arrow-key orbit still runs
-        // on real frame time.
-        float wheel = _actions.GetAxis("CameraZoom");
-        if (Camera != null)
+        // Right stick and arrow keys orbit the chase camera together. The pad's
+        // Y axis is +1 down while the Up key is +1, so the stick is negated.
+        var cameraStick = ApplyStickDeadzone(_actions.GetVector2("CameraStick"));
+        var orbit = _actions.GetVector2("CameraOrbit")
+                  + new Vector2(cameraStick.X, -cameraStick.Y);
+        orbit = new Vector2(
+            Math.Clamp(orbit.X, -1f, 1f),
+            Math.Clamp(orbit.Y, -1f, 1f));
+
+        if (Camera != null
+            && Camera.Mode == CameraViewMode.Follow
+            && realDelta > 0f)
         {
-            if (Camera.Mode == CameraViewMode.Follow)
-            {
-                if (realDelta > 0f)
-                {
-                    Camera.OrbitFollow(
-                        _actions.GetVector2("CameraOrbit"), 0f, realDelta);
-                }
-                Camera.ZoomFollow(wheel);
-            }
-            else
-            {
-                Camera.ZoomOrbit(wheel);
-            }
+            Camera.OrbitFollow(orbit, 0f, realDelta);
         }
+
+        // Wheel and d-pad zoom are discrete notches, so they do not get
+        // stretched by the simulation time scale. The d-pad fires one notch
+        // per press; the wheel can report several notches in one frame.
+        float notches = _actions.GetAxis("CameraZoom");
+        if (_actions.GetButtonDown("ZoomIn")) notches += 1f;
+        if (_actions.GetButtonDown("ZoomOut")) notches -= 1f;
+        ApplyZoom(notches);
+    }
+
+    /// <summary>Zoom the active camera by wheel or d-pad notches. Positive
+    /// notches move in.</summary>
+    public void ApplyZoom(float notches)
+    {
+        if (Camera == null || MathF.Abs(notches) < 1e-4f)
+            return;
+
+        if (Camera.Mode == CameraViewMode.Follow)
+            Camera.ZoomFollow(notches);
+        else
+            Camera.ZoomOrbit(notches);
     }
 
     /// <summary>
     /// Continuous nose thrust. Impulse-per-frame keeps the acceleration
     /// independent of the render rate and follows the ship's current aim.
+    /// <paramref name="level"/> scales the engine for the analog right
+    /// trigger; a keyboard Space press always passes full throttle.
     /// </summary>
-    public void ApplyThrust(float deltaTime)
+    public void ApplyThrust(float deltaTime, float level = 1f)
     {
         var body = Owner?.GetComponent<PhysicsBodyComponent>()?.Body;
         if (body == null || deltaTime <= 0f)
             return;
 
+        float throttle = Math.Clamp(level, 0f, 1f);
+        if (throttle <= 0f)
+            return;
+
         var forward = Vector3.Transform(-Vector3.UnitZ, body.Rotation);
-        body.AddImpulse(forward * (ThrustAcceleration * body.Mass * deltaTime));
+        body.AddImpulse(
+            forward * (ThrustAcceleration * throttle * body.Mass * deltaTime));
     }
 
     /// <summary>The spawn fallback is a world-space point; keep it in the bubble frame.</summary>

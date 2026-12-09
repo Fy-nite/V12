@@ -43,6 +43,36 @@ function Find-V12Godot {
 function Find-V12NovaV2Exe {
     $candidates = New-Object System.Collections.Generic.List[string]
     if ($env:V12_NOVAV2_EXE) { $candidates.Add($env:V12_NOVAV2_EXE) }
+
+    # The renderer build lands in PURR_HOME/renderers/<name>/<rid>/. Prefer the
+    # console executable so redirected stdout/stderr actually produce a log.
+    $purr = if ($env:PURR_HOME) { $env:PURR_HOME }
+            elseif ($env:HOME) { Join-Path $env:HOME '.purr' }
+            else { Join-Path $env:USERPROFILE '.purr' }
+    $renderers = Join-Path $purr 'renderers'
+
+    if (Test-Path -LiteralPath $renderers -PathType Container) {
+        $names = @('NovaV2.console.exe', 'NovaV2.exe', 'NovaV2.x86_64', 'NovaV2')
+        foreach ($name in $names) {
+            $found = Get-ChildItem -LiteralPath $renderers -Recurse -File -Filter $name -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+            if ($found) {
+                $candidates.Add($found.FullName)
+                break
+            }
+        }
+
+        # macOS bundles: NovaV2.app/Contents/MacOS/NovaV2
+        $app = Get-ChildItem -LiteralPath $renderers -Recurse -Directory -Filter 'NovaV2.app' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($app) {
+            $mac = Join-Path $app.FullName 'Contents/MacOS/NovaV2'
+            if (Test-Path -LiteralPath $mac -PathType Leaf) { $candidates.Add($mac) }
+        }
+    }
+
     $candidates.Add((Join-Path $script:ReleasesRoot 'NovaV2\NovaV2.exe'))
     $candidates.Add((Join-Path $script:RepoRoot 'releases\NovaV2\NovaV2.exe'))
 
@@ -359,8 +389,23 @@ function Show-V12FreshnessWarning {
     }
 }
 
-function Format-V12ArgumentLine {
-    param([string[]]$Arguments)
+# Normalizes -Arguments for both call styles. In a session, PowerShell binds an
+# array; through `powershell -File`, the same array can arrive as one
+# comma-joined string. Splitting on commas keeps both working.
+function Expand-V12ArgumentList {
+    param([string[]]$Values)
+
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($value in $Values) {
+        if ($null -eq $value) { continue }
+        foreach ($part in ($value -split ',')) {
+            if ($part -ne '') { $list.Add($part) }
+        }
+    }
+    return $list.ToArray()
+}
+
+function Format-V12ArgumentLine {    param([string[]]$Arguments)
     if (-not $Arguments -or $Arguments.Count -eq 0) { return '' }
 
     $parts = foreach ($argument in $Arguments) {

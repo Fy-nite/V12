@@ -116,6 +116,60 @@ public sealed class PhysicsBodyModelTests
         Assert.True(body.IsKinematic);
     }
 
+    [Fact]
+    public void PhysicsBodySubclass_IsFoundByEveryPhysicsLookup()
+    {
+        var element = new Element("Hover");
+        var hover = new HoverBody { HoverHeight = 2.5f };
+        element.AddComponent(hover);
+
+        Assert.Same(hover, element.GetComponent<PhysicsBodyComponent>());
+        Assert.Contains(hover, element.GetComponents<PhysicsBodyComponent>());
+        Assert.Equal(2.5f, hover.HoverHeight);
+    }
+
+    [Fact]
+    public void PhysicsBodySubclass_UpdateDrivesTheBackendBody()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("CustomPhysics");
+        var element = new Element("Hover");
+        var hover = new HoverBody { HoverHeight = 4f };
+        var fake = new FakeBody { IsDynamic = true };
+        hover.Body = fake;
+        element.AddComponent(hover);
+        world.AddElement(element);
+
+        world.Update(0.016f);
+
+        Assert.Equal(1, hover.Updates);
+        Assert.Equal(new Vector3(0f, 4f, 0f), fake.LastForce);
+    }
+
+    [Fact]
+    public void PhysicsBodySubclass_SerializesItsOwnSettings()
+    {
+        var element = new Element("Hover");
+        element.AddComponent(new HoverBody { HoverHeight = 3.5f });
+
+        string xml = V12.WorldML.WorldMLSerializer.Serialize(new[] { element }, "CustomPhysics");
+
+        Assert.Contains("HoverBody", xml);
+        Assert.Contains("HoverHeight", xml);
+    }
+
+    private sealed class HoverBody : PhysicsBodyComponent
+    {
+        public float HoverHeight { get; set; } = 1f;
+        public int Updates { get; private set; }
+
+        public override void Update(float deltaTime)
+        {
+            Updates++;
+            Body?.AddForce(Vector3.UnitY * HoverHeight);
+        }
+    }
+
     private sealed class FakeBody : IPhysicsBody
     {
         public Vector3 Position { get; set; }

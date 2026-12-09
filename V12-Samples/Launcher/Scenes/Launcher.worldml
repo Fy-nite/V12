@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<World name="ScrambleLauncher">
+	<!--
+		The Scramble launcher room. The shelf holds three cartridges, the
+		computer reads an inserted cartridge through its media space, and the
+		codex/lore state is captured by LauncherStateComponent.
+
+		The room is intentionally small: it is a place to pick a relic, boot it,
+		and come back. Nothing here loads a pak by itself; ComputerComponent
+		raises BootRequested for the host.
+	-->
+	<Element name="Sun">
+		<LocalTransform>
+			<Position>0,6,3</Position>
+			<Rotation>-38,-24,0</Rotation>
+		</LocalTransform>
+		<Component type="GenericLightComponent" ColorR="1" ColorG="0.94" ColorB="0.84" Energy="1.1" Type="Directional" Range="60" Angle="42" SpotSoftness="0.5" ShadowEnabled="True" />
+		<Component type="EnvironmentComponent" Mode="SolidColor" SkyR="0.08" SkyG="0.10" SkyB="0.12" AmbientR="0.22" AmbientG="0.24" AmbientB="0.27" AmbientEnergy="1" ShadowsEnabled="True" ShadowDistance="30" ShadowBias="2" ShadowNormalBias="1" ShadowOpacity="1" />
+	</Element>
+
+	<Element name="Room">
+		<Element name="Floor">
+			<LocalTransform>
+				<Position>0,-0.1,0</Position>
+			</LocalTransform>
+			<Component type="MeshComponent" Shape="Box" Width="10" Height="0.2" Depth="10" />
+			<Component type="MeshRenderer" MeshTargetName="Mesh" />
+			<Component type="MaterialComponent" R="0.17" G="0.18" B="0.20" A="1" Roughness="0.95" />
+		</Element>
+
+		<Element name="BackWall">
+			<LocalTransform>
+				<Position>0,1.6,-3</Position>
+			</LocalTransform>
+			<Component type="MeshComponent" Shape="Box" Width="10" Height="3.2" Depth="0.2" />
+			<Component type="MeshRenderer" MeshTargetName="Mesh" />
+			<Component type="MaterialComponent" R="0.12" G="0.13" B="0.15" A="1" Roughness="0.9" />
+		</Element>
+
+		<!-- Three physical shelf slots. Each one accepts a Scramble cartridge. -->
+		<Element name="Shelf">
+			<LocalTransform>
+				<Position>0,1.25,-2.35</Position>
+			</LocalTransform>
+			<Component type="MeshComponent" Shape="Box" Width="2.6" Height="0.12" Depth="0.55" />
+			<Component type="MeshRenderer" MeshTargetName="Mesh" />
+			<Component type="MaterialComponent" R="0.26" G="0.22" B="0.18" A="1" Roughness="0.8" />
+
+			<Element name="ShelfSlotA">
+				<LocalTransform>
+					<Position>-0.8,0.1,0.12</Position>
+				</LocalTransform>
+				<Component type="SocketComponent" SocketType="Scramble" SnapDistance="0.2" Snap="True" SnapRotation="True" AutoInsert="True" />
+				<Component type="MeshComponent" Shape="Box" Width="0.34" Height="0.05" Depth="0.26" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.32" G="0.30" B="0.26" A="1" Roughness="0.7" />
+			</Element>
+
+			<Element name="ShelfSlotB">
+				<LocalTransform>
+					<Position>0,0.1,0.12</Position>
+				</LocalTransform>
+				<Component type="SocketComponent" SocketType="Scramble" SnapDistance="0.2" Snap="True" SnapRotation="True" AutoInsert="True" />
+				<Component type="MeshComponent" Shape="Box" Width="0.34" Height="0.05" Depth="0.26" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.32" G="0.30" B="0.26" A="1" Roughness="0.7" />
+			</Element>
+
+			<Element name="ShelfSlotC">
+				<LocalTransform>
+					<Position>0.8,0.1,0.12</Position>
+				</LocalTransform>
+				<Component type="SocketComponent" SocketType="Scramble" SnapDistance="0.2" Snap="True" SnapRotation="True" AutoInsert="True" />
+				<Component type="MeshComponent" Shape="Box" Width="0.34" Height="0.05" Depth="0.26" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.32" G="0.30" B="0.26" A="1" Roughness="0.7" />
+			</Element>
+
+			<Element name="RelicAlpha">
+				<LocalTransform>
+					<Position>-0.8,0.2,0.12</Position>
+				</LocalTransform>
+				<Component type="MediaItemComponent" Kind="Cartridge" MediaId="relic-alpha" Label="ALPHA" Pak="Scramble-Studio" World="MainPoint" Icon="cartridge" Series="Relics" Order="1" LoreTitle="The First Room" LoreBody="A cartridge that remembers where you started." />
+				<Component type="SocketableComponent" SocketType="Scramble" />
+				<Component type="MeshComponent" Shape="Box" Width="0.28" Height="0.08" Depth="0.2" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.78" G="0.42" B="0.18" A="1" Metallic="0.1" Roughness="0.5" />
+			</Element>
+
+			<Element name="RelicBeta">
+				<LocalTransform>
+					<Position>0,0.2,0.12</Position>
+				</LocalTransform>
+				<Component type="MediaItemComponent" Kind="Cartridge" MediaId="relic-beta" Label="BETA" Pak="Sauna" World="SaunaMain" Icon="cartridge" Series="Relics" Order="2" LoreTitle="The Warm Lens" LoreBody="Heat, steam, and a door that will not stay shut." />
+				<Component type="SocketableComponent" SocketType="Scramble" />
+				<Component type="MeshComponent" Shape="Box" Width="0.28" Height="0.08" Depth="0.2" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.20" G="0.52" B="0.62" A="1" Metallic="0.1" Roughness="0.5" />
+			</Element>
+
+			<Element name="RelicGamma">
+				<LocalTransform>
+					<Position>0.8,0.2,0.12</Position>
+				</LocalTransform>
+				<Component type="MediaItemComponent" Kind="Cartridge" MediaId="relic-gamma" Label="GAMMA" Pak="Orbit" World="OrbitMain" Icon="cartridge" Series="Relics" Order="3" LoreTitle="The Quiet Orbit" LoreBody="A loop around a planet with no name." />
+				<Component type="SocketableComponent" SocketType="Scramble" />
+				<Component type="MeshComponent" Shape="Box" Width="0.28" Height="0.08" Depth="0.2" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.34" G="0.58" B="0.38" A="1" Metallic="0.1" Roughness="0.5" />
+			</Element>
+		</Element>
+
+		<!--
+			The computer owns the drive socket and the media space. The screen is
+			a child so TerminalComponent resolves the computer through its
+			ancestor. AutoBoot stays off: the host decides when a boot runs.
+		-->
+		<Element name="Computer">
+			<LocalTransform>
+				<Position>0,1.05,-1.5</Position>
+			</LocalTransform>
+			<Component type="SocketComponent" SocketType="Scramble" SnapDistance="0.4" Snap="True" SnapRotation="True" AutoInsert="True" />
+			<Component type="DynamicVariableSpaceComponent" SpaceName="Media" Namespace="media" SearchChildren="True" IncludeSelf="True" />
+			<Component type="ComputerComponent" Power="True" AutoBoot="False" />
+			<Component type="MeshComponent" Shape="Box" Width="1.1" Height="0.7" Depth="0.5" />
+			<Component type="MeshRenderer" MeshTargetName="Mesh" />
+			<Component type="MaterialComponent" R="0.15" G="0.16" B="0.18" A="1" Metallic="0.2" Roughness="0.6" />
+
+			<Element name="Screen">
+				<LocalTransform>
+					<Position>0,0.12,0.26</Position>
+				</LocalTransform>
+				<Component type="TerminalComponent" Title="Scramble" ShowLore="True" />
+				<Component type="MeshComponent" Shape="Box" Width="0.82" Height="0.48" Depth="0.04" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.04" G="0.12" B="0.10" A="1" Roughness="0.35" />
+			</Element>
+
+			<Element name="LauncherCart">
+				<LocalTransform>
+					<Position>0,0.02,0.3</Position>
+				</LocalTransform>
+				<Component type="MediaItemComponent" Kind="Cartridge" MediaId="launcher-cart" Label="SCRAMBLE" Pak="Scramble-Studio" World="MainPoint" Icon="cartridge" Series="Launcher" Order="0" LoreTitle="Home" LoreBody="The room you return to." />
+				<Component type="SocketableComponent" SocketType="Scramble" />
+				<Component type="MeshComponent" Shape="Box" Width="0.28" Height="0.08" Depth="0.2" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.72" G="0.64" B="0.32" A="1" Metallic="0.15" Roughness="0.45" />
+			</Element>
+		</Element>
+
+		<Element name="Codex">
+			<LocalTransform>
+				<Position>1.4,1.1,-1.9</Position>
+			</LocalTransform>
+			<Component type="CodexComponent" SelectedMediaId="relic-alpha" ShowLocked="True" />
+			<Component type="MeshComponent" Shape="Box" Width="0.42" Height="0.6" Depth="0.18" />
+			<Component type="MeshRenderer" MeshTargetName="Mesh" />
+			<Component type="MaterialComponent" R="0.24" G="0.20" B="0.28" A="1" Roughness="0.7" />
+		</Element>
+
+		<Element name="LauncherState">
+			<Component type="LauncherStateComponent" SaveId="launcher" SavePath="saves/launcher.json" />
+		</Element>
+	</Element>
+</World>

@@ -15,4 +15,10 @@
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
   </PropertyGroup>
 
+  <!-- Tracy client only when the build opts in (-p:V12Tracy=true); the
+       V12Trace shim compiles to no-ops without the TRACY define. -->
+  <ItemGroup Condition="'$(V12Tracy)' == 'true'">
+    <PackageReference Include="Tracy-CSharp" Version="0.13.1" />
+  </ItemGroup>
+
 </Project>

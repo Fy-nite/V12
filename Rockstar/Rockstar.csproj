@@ -5,15 +5,32 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!-- The R3D managed package is source-only; the native library is built
+         from the sibling checkout. The R3D-cs NuGet package tracks the v0.11.0
+         API, so prefer a matching build and fall back to the local build dir.
+         Override R3DNativeSourceDir when the library lives elsewhere. -->
+    <R3DNativeSourceDir Condition="'$(R3DNativeSourceDir)' == '' and Exists('$(V12MonorepoRoot)../r3d/build-v0.11.0/lib/')">$(V12MonorepoRoot)../r3d/build-v0.11.0/lib/</R3DNativeSourceDir>
+    <R3DNativeSourceDir Condition="'$(R3DNativeSourceDir)' == ''">$(V12MonorepoRoot)../r3d/build/lib/</R3DNativeSourceDir>
   </PropertyGroup>
+
+  <ItemGroup Condition="Exists('$(R3DNativeSourceDir)')">
+    <None Include="$(R3DNativeSourceDir)*"
+          Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="R3D-cs" Version="0.11.0" />
     <PackageReference Include="Tracy-CSharp" Version="0.13.1" />
       <ProjectReference Include="$(V12PakProject)" />
+   <ProjectReference Include="$(V12HostProject)" />
    <ProjectReference Include="$(V12EngineProject)" />
    <ProjectReference Include="$(V12BasicProject)" />
    <ProjectReference Include="$(V12PaperProject)" />
+   <ProjectReference Include="$(V12RuntimeProject)" />
   </ItemGroup>
 
 </Project>

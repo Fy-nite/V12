@@ -68,6 +68,12 @@ libraries for `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64` and
   the arm64 build) is present next to the exported executable. Godot itself should
   keep using the Dummy audio driver, as `NovaV2.Host/project.godot` already does,
   so it does not hold the device open.
+- Godot **editor** builds are RID-less and do not copy NuGet native assets into
+  `.godot/mono/temp/bin/<config>`. `NovaV2.Host.csproj` therefore has a
+  `CopyOwnAudioNative` target that copies the current RID's `ownaudio_ffi` next
+  to the managed host assemblies. Without it the editor run throws
+  `DllNotFoundException: ownaudio_ffi` even though the exported renderer works.
+  The package version is the shared `OwnAudioSharpVersion` MSBuild property.
 - Device names come from ALSA, so they include pseudo-devices. The `null` PCM is
   described as "Discard all samples (playback) or generate zero samples
   (capture)"; playing into it reports a running engine and produces silence. The
@@ -234,6 +240,38 @@ A typical scene:
   <Component type="AudioEffectComponent" Kind="Reverb" Mix="0.25" />
 </Element>
 ```
+
+## Capture and voice
+
+`IAudioCaptureProvider` hands out an `IAudioCapture`: a paced stream of
+interleaved floating-point samples from an input device. It is separate from
+`AudioChannelKind.Input`, which is a mixer strip that monitors a microphone
+through the output. Voice chat needs the raw stream so it can encode and send it
+without hearing itself.
+
+```csharp
+if (engine is IAudioCaptureProvider capture)
+{
+    using var mic = capture.OpenCapture(new AudioCaptureDesc
+    {
+        SampleRate = 48_000,
+        Channels = 1,
+    });
+
+    mic.Start();
+    var buffer = new float[960];
+    int read = mic.Read(buffer);
+}
+```
+
+Capture requires `AudioEngineOptions.EnableInput = true` before the engine
+starts, because the device is opened with the session. `NullAudioEngine`
+implements the same interface with a silent, wall-clock paced stream, so a
+headless run exercises the same code path.
+
+`V12.Core.Audio.VoiceSystem` builds networked voice on top of this. See
+[`VOICE.md`](VOICE.md) for the listener/speaker model, the Opus pipeline, host
+relay and the current limitations.
 
 ## Limits and notes
 

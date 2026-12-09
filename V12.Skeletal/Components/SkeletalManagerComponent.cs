@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using V12.Components;
 using V12.Components.Renderables;
@@ -10,15 +11,14 @@ using V12.Core.UI;
 namespace V12.Skeletal.Components;
 
 /// <summary>
-/// Owns one skeletal asset: the skeleton, clips, runtime animator and the
-/// generated part elements. Playback state lives on
-/// <see cref="SkeletalPlayerComponent"/>; this component is the shared rig.
+/// Owns one skeletal asset's rig and playback: bone table, clips, animator and
+/// the sibling <see cref="SkeletalPlayerComponent"/>. The mesh parts are ordinary
+/// scene elements built by <c>ModelImporter</c> and reference this manager; the
+/// manager no longer generates or owns them.
 /// </summary>
 [ComponentEntry("RENDER", "Skeletal Manager", SingleInstance = true, SortOrder = 6, Icon = "asset")]
 public class SkeletalManagerComponent : ComponentBase, IDisposable
 {
-    private readonly List<IWorldElement> _generated = new();
-
     private string? _assetPath;
     private SkeletonAsset? _asset;
     private ISkeletalAnimator? _animator;
@@ -28,7 +28,7 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
     private bool _rebuilding;
 
     public override string Name => "Skeletal Manager";
-    public override string Description => "Skeletal rig, clips, parts and animator";
+    public override string Description => "Skeletal rig, clips and animator";
 
     /// <summary>Path to a model: <c>v12://</c>, <c>res://</c>, or a plain file path.</summary>
     public string? AssetPath
@@ -44,12 +44,11 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
         }
     }
 
-    /// <summary>Importer name. Null selects the default (Clay).</summary>
-    public string? Importer { get; set; }
-
     /// <summary>Runtime backend name. Null selects the default (Prowl.Motion).</summary>
     public string? Backend { get; set; }
 
+    /// <summary>Animation sample rate used when the model was imported. The
+    /// importer currently samples at 30 Hz; this value is kept as metadata.</summary>
     public float SampleRate { get; set; } = 30f;
 
     public string? PlayOnLoad { get; set; }
@@ -60,7 +59,13 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
 
     public SkeletonAsset? Asset => _asset;
     public ISkeletalAnimator? Animator => _animator;
-    public IReadOnlyList<IWorldElement> GeneratedElements => _generated;
+
+    /// <summary>
+    /// Raised after the animator pose is copied into <see cref="BoneLocals"/> and
+    /// before the frame is captured. IK and other pose overrides write here so
+    /// they survive the next animation sample.
+    /// </summary>
+    public event Action<SkeletalManagerComponent>? PoseUpdated;
 
     public SkeletalPlayerComponent? Player { get; set; }
 
@@ -170,19 +175,18 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
         return model;
     }
 
+    /// <summary>
+    /// Loads the rig for <see cref="AssetPath"/>. Parts are not created here;
+    /// they are scene content built by <c>ModelImporter</c>.
+    /// </summary>
     public void Rebuild()
     {
         if (_rebuilding)
             return;
 
-        var owner = Owner;
-        if (owner is null)
-            return;
-
         _rebuilding = true;
         try
         {
-            ClearGenerated(owner);
             _animator?.Dispose();
             _animator = null;
             _asset = null;
@@ -193,11 +197,10 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
             if (string.IsNullOrWhiteSpace(_assetPath))
                 return;
 
-            string resolved = ModelLoader.ResolvePath(_assetPath!);
             SkeletonAsset? asset;
             try
             {
-                asset = SkeletalImporters.Resolve(Importer).Import(resolved, SampleRate);
+                asset = ModelLoader.Load(_assetPath!).Skeleton;
             }
             catch (Exception ex)
             {
@@ -243,43 +246,11 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
 
             if (initial is not null)
                 Play(initial, LoopOnLoad);
-
-            foreach (SkeletalMeshPart part in asset.Parts)
-                CreatePart(owner, part);
         }
         finally
         {
             _rebuilding = false;
         }
-    }
-
-    private void CreatePart(IWorldElement owner, SkeletalMeshPart part)
-    {
-        var element = new Element(part.Name);
-        element.AddComponent(new NonPersistentComponent());
-        element.AddComponent(new SkeletalMeshPartComponent
-        {
-            Manager = this,
-            Part = part,
-        });
-        element.AddComponent(MaterialComponent.FromModelMaterial(part.Material, needsTriplanar: false));
-
-        if (owner is Element parent)
-            parent.AddChild(element);
-        else
-            owner.AddChild(element);
-
-        _generated.Add(element);
-    }
-
-    private void ClearGenerated(IWorldElement owner)
-    {
-        foreach (IWorldElement element in _generated)
-        {
-            if (owner is Element parent)
-                parent.RemoveChild(element);
-        }
-        _generated.Clear();
     }
 
     private void CopyPose()
@@ -293,6 +264,8 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
 
         for (int i = 0; i < pose.Count; i++)
             _boneLocals[i] = pose[i];
+
+        PoseUpdated?.Invoke(this);
     }
 
     public override void OnDetach(IWorldElement worldElement)
@@ -303,16 +276,8 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
 
     public void Dispose()
     {
-        if (Owner is { } owner)
-            ClearGenerated(owner);
-
         _animator?.Dispose();
         _animator = null;
         _asset = null;
-        _boneLocals = Array.Empty<Matrix4x4>();
-        _inverseBindPoses = Array.Empty<Matrix4x4>();
-        _boneParents = Array.Empty<int>();
     }
-
-    public override IWorldElement BuildUI() => new Element();
 }

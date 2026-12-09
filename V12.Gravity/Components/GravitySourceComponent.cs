@@ -21,6 +21,7 @@ namespace V12.Gravity.Components
         private float _surfaceRadius = 6.371e6f;   // Earth mean radius, metres
         private float _sphereOfInfluence;
         private bool _enabled = true;
+        private Vector3 _frameAcceleration;
 
         public override string Name => "Gravity Source";
         public override string Description => "Point-mass gravity source";
@@ -37,6 +38,20 @@ namespace V12.Gravity.Components
         {
             get => _surfaceRadius;
             set => SetSync(ref _surfaceRadius, MathF.Max(0.001f, value));
+        }
+
+        /// <summary>
+        /// World-space acceleration of this source's frame when the source is
+        /// moved on rails (a kinematic planet on a scripted orbit). The physics
+        /// backend does not integrate kinematic bodies, so the field adds this
+        /// back for a dynamic ship inside the frame. Zero for static or freely
+        /// falling sources; <see cref="PlanetOrbitComponent"/>-style drivers set
+        /// it every tick.
+        /// </summary>
+        public Vector3 FrameAcceleration
+        {
+            get => _frameAcceleration;
+            set => SetSync(ref _frameAcceleration, value);
         }
 
         /// <summary>
@@ -106,7 +121,7 @@ namespace V12.Gravity.Components
         }
 
         public GravitySource ToSource()
-            => new(WorldPosition, _mu, _surfaceRadius, _sphereOfInfluence);
+            => new(WorldPosition, _mu, _surfaceRadius, _sphereOfInfluence, _frameAcceleration);
 
         public override void BuildInspector(IInspector inspector)
         {
