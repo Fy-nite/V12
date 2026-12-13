@@ -31,30 +31,40 @@
 	</Element>
 
 	<!--
-		The named Player element is the floor rig, because the XR host syncs its
-		origin from this transform. The capsule body is a separate root element so
-		its centre can sit at 0.9 without lifting the headset origin off the floor.
-		PlayerViewRigComponent follows the body and carries the camera/XR origin.
-		The sample controller runs before the rig (which lives on PlayerBody, later
-		in this file) so it can hand it the moving-platform carry velocity for the
-		same tick.
+		The player is one authored tree: this element is the physics body and
+		carries the rig, and the camera and XR origin are its children.
+		PlayerViewRigComponent in ChildrenFollow mode places those children
+		(eye height above the capsule centre, XR origin at -FloorOffset so the
+		headset still sits on the floor) instead of moving a separate floor
+		element. The controller is listed before PlayerRigComponent so it hands
+		the moving-platform carry velocity over in the same tick.
 	-->
 	<Element name="Player">
 		<LocalTransform>
-			<Position>0,0,8</Position>
+			<Position>0,0.9,8</Position>
 		</LocalTransform>
 		<Component type="PhysicsPlaygroundController" />
-		<Component type="PlayerViewRigComponent" EyeHeight="1.6" FloorOffset="0.9" BodyElementName="PlayerBody" />
+		<Component type="RigidBodyComponent" Mass="1" GravityScale="1" LinearDamping="0" AngularDamping="0" CanSleep="False" />
+		<Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+		<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" LockRotation="True" GroundProbeDistance="1" />
+		<Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" MoveSpeed="4.2" JumpSpeed="5.2" LookSpeed="2.4" MouseSensitivity="0.0045" />
+		<Component type="PlayerViewRigComponent" ChildrenFollow="True" EyeHeight="1.6" FloorOffset="0.9" />
 		<Component type="GrabberComponent" Reach="4.5" XrReach="3" HoldDistance="2.2" RequireGrabbable="True" />
+		<Component type="MeshComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.18" G="0.19" B="0.18" A="1" Roughness="0.88" />
 
 		<Element name="DesktopCamera">
 			<LocalTransform>
-				<Position>0,1.6,0</Position>
+				<Position>0,0.7,0</Position>
 			</LocalTransform>
 			<Component type="CameraComponent" Projection="Perspective" Fov="70" NearClip="0.05" FarClip="160" IsCurrent="True" />
 		</Element>
 
 		<Element name="XRRig">
+			<LocalTransform>
+				<Position>0,-0.9,0</Position>
+			</LocalTransform>
 			<Component type="XRRootComponent" />
 
 			<Element name="Head">
@@ -75,19 +85,6 @@
 				<Component type="MaterialComponent" R="0.72" G="0.63" B="0.49" A="1" Roughness="0.65" />
 			</Element>
 		</Element>
-	</Element>
-
-	<Element name="PlayerBody">
-		<LocalTransform>
-			<Position>0,0.9,8</Position>
-		</LocalTransform>
-		<Component type="RigidBodyComponent" Mass="1" GravityScale="1" LinearDamping="0" AngularDamping="0" CanSleep="False" />
-		<Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" MoveSpeed="4.2" JumpSpeed="5.2" LookSpeed="2.4" MouseSensitivity="0.0045" />
-		<Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
-		<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" LockRotation="True" GroundProbeDistance="1" />
-		<Component type="MeshComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
-		<Component type="MeshRenderer" MeshTargetName="Mesh" />
-		<Component type="MaterialComponent" R="0.18" G="0.19" B="0.18" A="1" Roughness="0.88" />
 	</Element>
 
 	<!-- Bottom-left readout. Square, translucent, one accent. Non-interactive so

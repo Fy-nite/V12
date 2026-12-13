@@ -296,6 +296,48 @@ public sealed class HelloMultiplayerWorldTests
     }
 
     [Fact]
+    public void AvatarSync_RebindAfterSnapshotKeepsTheRigInPlace()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("Rebind");
+
+        var player = new Element("Player")
+        {
+            LocalTransform = new TRS(new Vector3(0f, 0f, 4f)),
+        };
+        var sync = new HelloAvatarSyncComponent();
+        player.AddComponent(sync);
+        world.AddElement(player);
+
+        var first = new Element("Avatar_first")
+        {
+            LocalTransform = new TRS(new Vector3(0f, 0.65f, 0f)),
+        };
+        world.AddElement(first);
+
+        sync.SetAvatar(first);
+        Assert.Equal(0f, player.LocalTransform.Position.Z, 4);
+
+        // The player walks away, then a snapshot replaces the replicated avatar
+        // with a fresh element at the spawn. The rebind must not teleport the rig
+        // back to spawn.
+        player.LocalTransform = new TRS(new Vector3(3f, 0f, -2f));
+        var reborn = new Element("Avatar_reborn")
+        {
+            LocalTransform = new TRS(new Vector3(0f, 0.65f, 0f)),
+        };
+        world.AddElement(reborn);
+
+        sync.SetAvatar(reborn, teleport: false);
+        Assert.Equal(3f, player.LocalTransform.Position.X, 4);
+        Assert.Equal(-2f, player.LocalTransform.Position.Z, 4);
+
+        root.FixedUpdate(1f / 60f);
+        Assert.Equal(3f, reborn.LocalTransform.Position.X, 4);
+        Assert.Equal(-2f, reborn.LocalTransform.Position.Z, 4);
+    }
+
+    [Fact]
     public void VoiceIndicator_AppearsOnlyWhileTheSpeakerIsTalking()
     {
         var root = new GameRoot();

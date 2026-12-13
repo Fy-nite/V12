@@ -225,12 +225,12 @@ Built-in groups:
 
 | Group | Members |
 |---|---|
-| `PlayerMotion` | `PlayerRigComponent`, `PlayerMotorComponent`, `LocomotionComponent` |
+| `PlayerMotion` | `PlayerRigComponent`, `LocomotionComponent` |
 
-That is how the legacy motor and the rig are kept apart: migrate an element by
-removing the old mover, not by stacking both. A group is per element, so
-`PlayerMotorComponent` on `Player` and `LocomotionComponent` on `PlayerBody` (as
-`PhysicsPlayground` does) still coexist.
+That is how the legacy locomotion and the rig are kept apart: migrate an element
+by removing the old mover, not by stacking both. A group is per element, so
+`LocomotionComponent` on a body element and the rig on the player tree root still
+coexist as separate elements.
 
 `SingleInstance` is menu metadata only; `ExclusiveGroup` is enforced at runtime.
 
@@ -436,9 +436,8 @@ moving platform; `ResetRequested` fires after `ResetToSpawn`;
 `AutoInputSource` uses XR when the host reports `XRTrackingService`, desktop
 otherwise.
 
-`PlayerMotorComponent` is the older single-element mover. It still works, but it
-shares the `PlayerMotion` exclusive group with the rig, so a scene can hold one or
-the other, never both.
+`PlayerMotorComponent` was the older single-element mover and has been removed.
+The rig plus the view rig is the replacement.
 
 `MovementEnvelope` is reusable on its own when a game owns its movement math, as
 `MultiplayerDemo` does for its deterministic host/client step.
@@ -493,6 +492,57 @@ Custom colliders carry their mesh through `PhysicsBodyDesc.Mesh`;
 `PhysicsLocomotionSystem` fills it from the element's mesh component. The
 backend uses the triangle mesh for collision but a box approximation for
 inertia.
+
+### Mesh colliders (models)
+
+A `ColliderComponent` with `Shape = MeshShape.Custom` collides with the
+triangles of the mesh on the same element, at the element's world scale.
+Build one with `AddMeshCollider`, and give a whole imported model collision
+in one call:
+
+```csharp
+using V12.Basic.Building;
+using V12.Core.Interfaces.Physics;
+
+// One element with a mesh (StaticMesh part, custom MeshComponent, ...):
+element.AddMeshCollider();
+element.AddPhysics(PhysicsBodyType.Static);
+
+// A whole imported model: every mesh part gets a mesh collider sized from
+// its bounds plus a static body. Other bodies land on it and raycasts hit it.
+var model = ModelImporter.Import(parent, "v12://Assets/level.glb");
+model.AddMeshColliders(PhysicsBodyType.Static);
+```
+
+The editor-facing form is the `MeshColliderComponent`: attach it (PHYSICS >
+Mesh Collider) and it grabs the first mesh it finds — this element's first
+mesh renderable in component order, or, with descendants included (the
+default), the first mesh below it, so it works on an imported model's root
+with no `ColliderComponent` at all:
+
+```csharp
+model.AddMeshColliderComponent(); // first part mesh below the root
+model.AddPhysics(PhysicsBodyType.Static);
+```
+
+It uses only that first mesh; for a model where every part must collide,
+prefer `AddMeshColliders` above or put a mesh collider component on each
+part.
+
+`ModelImporter` can also author the colliders at import time
+(`new ModelImportOptions { AddMeshColliders = true }`); that part is
+engine-only, so it adds the `ColliderComponent` but no body — add bodies
+with `AddMeshColliders(...)` in game code. Bodies for nested model parts
+are posed in world space from the part's world transform, so a scaled or
+offset model root collides where it renders.
+
+Mesh colliders are one-sided like the render mesh: they collide from the
+front face. They suit static level geometry — walls, ramps, props — where
+a box approximation would catch or miss. Dynamic mesh bodies work, but
+each contact tests triangles, so moving props usually want a primitive
+collider instead. Skinned parts get no mesh collider from
+`AddMeshColliders`: a bind-pose triangle body would not follow the pose;
+give characters their usual capsule.
 
 Vessels should be root elements with a `ColliderComponent`, a
 `RigidBodyComponent` and a `PhysicsBodyComponent`. A `LocomotionComponent`
@@ -732,6 +782,23 @@ The runtime backend (`ISkeletalAnimator`) is swappable by name; the default is
 Prowl.Motion. Import is Assimp, shared with static models. See
 [`ANIMATION.md`](ANIMATION.md) for the components, bone attachment and the full
 asset model.
+
+A character can also run with no clips at all. Add
+`SkeletalProceduralLocomotionComponent` to the imported slot and the gait
+generates walk, run and idle from the measured movement speed:
+
+```csharp
+character.AddComponent(new SkeletalProceduralLocomotionComponent
+{
+    WalkSpeed = 1.4f,
+    RunSpeed = 3.2f,
+});
+```
+
+It binds a humanoid rig by bone name, solves the legs and pelvis every frame and
+registers as a `Procedural` pose stage, so IK can still layer arms on top. See
+[`ANIMATION.md`](ANIMATION.md#procedural-locomotion-no-clips) and the
+`ProceduralCharacter` sample.
 
 
 

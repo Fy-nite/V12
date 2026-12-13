@@ -5,6 +5,668 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### Tooling: no machine-specific paths in scripts, presets or docs
+
+- Removed every hard-coded local path (drive-letter checkouts, a Desktop Godot
+  install, a fixed releases folder and Blender files on a local drive) from the
+  launch/pack scripts, the NovaV2 Godot export presets, the avatar Blender
+  tools and the docs. Scripts now resolve Godot from `GODOT_EXE`/`GODOT` or
+  `PATH`, the releases root from `V12_RELEASES` or `<repo>\releases`, the legacy
+  package mirror from `V12_LEGACY_PACKAGES` (off by default), and the editor
+  checkout from `V12STUDIO_EDITOR_ROOT` or the sibling layout.
+  `pack-editor-android.ps1` defaults its pak/APK/Godot inputs the same way.
+- `NovaV2.Host` no longer carries a machine-specific purr feed in
+  `nuget.config`; the feed comes from `RestoreAdditionalProjectSources` in the
+  csproj through the portable `$(PurrHome)/packages` (run `vcsdk sync` first).
+- Doc and sample commands now use repo-relative paths or `<path-to-...>`
+  placeholders instead of absolute example paths.
+
+### Managed C# audio: procedural sources, reusable effect chains and bus chains
+
+- New `ManagedAudioSystem` game service (`V12-Engine/Core/Audio`) runs a C# DSP
+  graph next to the native audio engine. Managed sources render on a pump
+  thread, get a per-source chain, are summed into managed bus stems, and are
+  written into one native `AudioChannelKind.Stream` channel per bus. Native bus
+  gain, mute, solo and the master still apply, so the Rust core is unchanged.
+- New managed contracts in `V12.Audio`: `IManagedAudioSource`, `IManagedEffect`,
+  `IManagedAudioEffectControl`, `ManagedEffectChainRuntime` (ordered slots with
+  bypass and dry/wet), `ManagedAudioEffectRegistry`, `[ManagedAudioEffect("id")]`
+  discovery, and built-in effects `gain`, `tremolo`, `lowpass`, `delay` and
+  `reverb`.
+- New components: `ManagedAudioSourceComponent` (authoring base),
+  `ManagedOscillatorComponent` (concrete demo source), and
+  `ManagedAudioEffectComponent` / `ManagedAudioEffectChainComponent` for
+  element-hierarchy chains. A chain on a source gets fresh state per source; a
+  chain with `Target = Bus` is one shared instance for every managed source on
+  that bus. Nested chain elements compose recursively.
+- The Studio mixer shows managed sources as normal strips with live C# meters,
+  prefixes managed effect chips with `C#`, and marks a managed bus group with
+  `C# FX n`.
+- `WorldMLSerializer` now writes scalar `List<T>` properties as a
+  comma-separated block, so managed effect parameter names and values survive
+  save/load and template placement. `WorldMLParser` already read that form.
+- Documented in `Docs/MANAGED_AUDIO.md`, with component entries in
+  `COMPONENT_REFERENCE.md`.
+- Boundary: native `AudioSourceComponent` file clips are still native and are
+  not decoded into the managed graph, and managed sources are non-spatial. Both
+  are listed as next steps in the managed audio doc.
+- Covered by `ManagedAudioTests`: registration and parameter schemas, chain
+  order/bypass/mix, oscillator transport, an end-to-end render through a C#
+  reverb onto the SFX bus, and a WorldML round-trip.
+
+### Prefab packs: the sedan is now a prefab, and the first pack folder exists
+
+- New `tools/PrefabBaker`: bakes a code-built object into a WorldML prefab.
+  `--recipe sedan` (also `sport`, `drift`, `buggy`, `kart`, `van`) spawns the
+  preset through `VehicleBuilder`, removes the runtime companions that
+  `VehicleComponent.OnAttach` adds, clears uids and writes
+  `<World name="acme.sedan">` with the chassis at the origin. Re-run it after a
+  `VehiclePreset` or builder change instead of hand-editing the prefab.
+- New `V12-Packs/AcmeVehicles`: the first pack folder. `pack.json` carries the
+  id, version, prefab metadata and required modules; `prefabs/acme.sedan.xml` is
+  the baked sedan (15 elements, four wheels, driver seat, lights, collider and
+  dynamic body).
+- Covered by `PrefabBakeTests`: the prefab parses back with four wheels and a
+  driver seat, `VehicleComponent.OnAttach` restores the authority and visual
+  companions that were deliberately not baked, and the child `<Instance>` shape
+  plus the editor's root `<Instance>` shape both instance it as independent
+  elements.
+- The editor pack import is the next slice. Until it lands, install the pack by
+  copying `prefabs/acme.sedan.xml` into a project's `scenes/templates/`, then
+  drag it in from the Project browser.
+
+### Seat entry is now a reusable vehicle component
+
+- New `V12.Vehicle.VehicleSeatController`: the nearest-seat enter/leave behavior
+  that used to live inside `VehicleDemoController`, now a package component with
+  `Reach`, `SeatKey` (default `F`), `SeatButton` (default pad `Y`),
+  `RequireVehicle` and `AutoExitOnDetach`.
+- The component resolves its rig from its own element, a
+  `PlayerViewRigComponent`, or a `PlayerBody` child, so it can sit on the view
+  element or on the body element. It searches the owning world for unoccupied
+  `SeatComponent`s, so a code-built car, a WorldML car and a bench share one path.
+- `Current`, `CurrentVehicle`, `IsSeated`, `SeatEntered` and `SeatExited` are for
+  HUDs and game rules; `TryEnter`, `TryEnterNearest`, `ExitCurrent` and
+  `TryGetNearestSeat` are the code path with no input service.
+- `VehicleDemo` uses it and keeps only the reset key, HUD and palette in its
+  controller. F enters the nearest car and leaves it exactly as before.
+- Covered by `VehicleTests.SeatController_EntersAndLeavesTheNearestSeat`, which
+  spawns a sedan, seats a bare player rig, and asserts the seat, the driver gate
+  and the exit all follow.
+
+### Voxel LOD follows the player when there is no camera (XR)
+
+- `VoxelPlanetComponent` no longer needs a current `CameraComponent` to know
+  where the viewer stands. `UpdateViewpoint` falls back to the local player: the
+  tracked XR head first, then the XR rig root (`XRRootComponent`), then a locally
+  controlled `IPlayerControlComponent`, then the element named `Player`. The
+  planet's own subtree is skipped, so the fallback never walks thousands of chunk
+  elements.
+- This is what fixes XR on a voxel planet. `PlayerViewRigComponent` clears
+  `IsCurrent` on the desktop camera while a headset owns the view, and the host's
+  XR camera is a renderer node (`XRCamera3D`), not a `CameraComponent`. The planet
+  therefore found no current camera and kept its startup shell as the viewpoint:
+  LOD stayed at the coarse ring around the player and `VoxelColliderComponent`
+  never built the chunks under their feet, so the player fell through terrain
+  that was still rendering. Desktop was unaffected because its camera stays
+  current.
+- The lookup walks `World.Root` instead of `Element.GetRoot()`, because elements
+  added through `World.AddElement` are not linked by `Parent` (so `GetRoot()`
+  returns the element itself). Parsed WorldML scenes and code-built scenes both
+  resolve now. `FindCurrentCamera` had the same bug: a camera in a code-built
+  world was invisible to the planet, so it streamed around whatever viewpoint it
+  had first seen. Both searches now agree.
+- Also covers a desktop scene whose camera is added or marked current after the
+  planet's first update, which used to leave the viewpoint on the shell.
+- Covered by `VoxelCollisionTests.Planet_FollowsThePlayer_WhenNoCameraIsCurrent`:
+  an XR player tree with no camera at all streams chunks and colliders around the
+  player and keeps `Viewpoint` next to them, and by
+  `Planet_FollowsTheCurrentCamera_BeforeThePlayer`, which pins the camera as the
+  first choice so the fallback cannot hijack a normal scene.
+
+### One aim ray, and a desktop tool demo
+
+- Aiming is now part of the player tree instead of a legacy controller method.
+  `ToolAim` gained `PlayerAim(player, xr)` and `AimPose` (source, origin,
+  direction, rotation), and `PlayerViewRigComponent` gained
+  `TryGetAimRay(origin, direction, source)`. Desktop resolves the camera child,
+  XR the tracked right hand, and the player's own forward when neither exists.
+  Camera and hand searches check the player subtree before the scene root, so a
+  spectator or another player's camera cannot steal the ray.
+- Every aim consumer casts with the player's own body excluded
+  (`Raycast(ray, ignore, ...)`), because the desktop camera sits inside the
+  capsule and the first hit was otherwise always the player. `ButtonSystem`,
+  `PickupSystem`, `LaserComponent` and `GrabberComponent` all do this now; the
+  laser and grabber used to retry from a point 0.6 m further along instead,
+  which could skip a target close to the player.
+- `PickupSystem` and `ButtonSystem` no longer require `PlayerComponent`. They
+  find the player by `PlayerRigComponent`, aim through `ToolAim`, and the XR grab
+  path attaches to the hand the aim returned instead of scanning for
+  `VRPlayerComponent` and a child named `XR_RightHand`. Button pressing now works
+  in XR for free, and grabbing works on a nested player tree.
+- `ToolAim` is public, so gameplay can share the engine's aim instead of writing
+  a fourth ray. `GrabberComponent` and `LaserComponent` keep using it unchanged.
+- New `V12-Samples/ToolTest`: a desktop scene for the tool stack (player tree,
+  laser, `world-editor`, three raycast buttons, static targets). `1`..`8` switch
+  editor mode, left mouse is the tool primary, `E` undo, `R` presses a button,
+  `F` toggles the beam, and the HUD reports the mode and last action. A test
+  instantiates the scene, ticks it, and asserts the tool factory built the
+  editor, the laser has an origin, and the player landed on the floor.
+
+### The player tree, and nested players
+
+- A player is now one authored element tree: the element that owns the physics
+  body also carries `PlayerRigComponent` and `PlayerViewRigComponent`, and the
+  camera, XR origin, hands and capsule visual are its children. The view rig
+  gained `ChildrenFollow`, which places the camera at `EyeHeight - FloorOffset`
+  and the XR origin at `-FloorOffset` relative to the body instead of moving a
+  separate floor element. The old sibling layout still works; it is marked
+  `// TODO: remove this` in the source.
+- Physics is now parent-aware. `PhysicsLocomotionSystem` creates bodies at the
+  element's world pose and writes the simulated pose back as the element's
+  parent-local pose, for the dynamic, character, kinematic/static and socket
+  paths. A player can therefore live under a planet group, a room, or a moving
+  platform; the rig's spawn seed, `Teleport` and `ResetToSpawn` take and store
+  world poses through the same `ElementSpace` helper. The only refused parent is
+  one with shear or a mirror, which no local pose can reproduce; that logs once.
+- The rig publishes a mode's full orientation to the element (a locked body gets
+  it written directly, an unlocked body receives it and the backend syncs the
+  element), so presentation children tilt with a spherical surface or a seat
+  carrier.
+- Planar walk publishes **yaw** to the body element every tick, and the physics
+  system no longer overwrites a rig-driven element's rotation from capsule
+  contacts. Before this, a tree camera pitched but never turned: only the element
+  carries yaw, and in `ChildrenFollow` mode nothing else wrote it.
+- XR room-scale travel in the tree is rotated by the body's world orientation
+  rather than world yaw, so it follows the local ground plane on a planet.
+- `PhysicsPlayground` and the EcoVR scene now author the tree; the migration test
+  asserts one `Player` element, `ChildrenFollow`, and camera/XR as children.
+- `PlayerMotorComponent` is removed. The rig and view rig are the replacement.
+  `PlayerComponent` / `DesktopPlayerComponent` / `VRPlayerComponent` remain for
+  the samples that use them (AtmospherePlanets needs its flight mode) and are
+  staged for removal once the pickup and button aim ray moves onto the rig.
+
+### Baked planet surfaces for voxel planets
+
+- `V12.Voxel` can build a planet from six imported cube-face radius maps
+  (`face0.r32` .. `face5.r32`, float32, baked Z-up) instead of procedural
+  noise. `PlanetSdf` reads them through the game's `IAssetResolver` (a folder
+  or a `{0}` pattern), validates that they are equal square float maps, builds
+  a mip chain, and reports the radius range it actually contains.
+- `VoxelPlanetComponent` gained `SurfaceMapPath`, `SurfaceScale` and
+  `SurfaceMatchRadius`. Matching is the normal case: it rescales the bake so
+  the maps' mean radius equals `Radius`, because a bake arrives in modelling
+  units. A missing or malformed map set logs once and leaves the procedural
+  planet in place.
+- `IPlanetSurface` is the seam: `VoxelField` now samples a surface when one is
+  authored, so density, gradient, brushes, collision and raycast are the same
+  code with a different height function. `VoxelPlanetSettings.MaxRadius` and
+  `MinCrustRadius` follow the maps' real texels, keeping the crust band, LOD
+  root and raycast core skip valid for a sculpted planet.
+- Coarse LODs sample a mip level sized to their lattice spacing, so a distant
+  ring is a smoothed planet rather than an aliased 1024^2 face.
+
+### Spherical-gravity player (gravity-aligned walk)
+
+- `PlayerRigComponent.GravityAligned` makes the player stand on a planet
+  instead of on world Y. It selects two new pieces on the existing pipeline
+  seams rather than forking the rig:
+  - `SphericalWalkMotionMode` (`IPlayerMotionMode`) takes up from the gravity
+    field, carries the heading and re-projects it onto the tangent plane each
+    tick (so walking over a pole does not snap the basis), turns look around
+    the local up, and publishes `PlayerBody.Orientation` so the desktop view
+    rig tilts with the surface.
+  - `GravityAlignedBodyStep` (`IPlayerBodyStep`) replaces the planar steps'
+    three world-Y assumptions: jump is an impulse along up, the velocity it
+    shapes is the tangent component (radial motion is no longer cancelled as
+    "horizontal"), and a character controller keeps the radial speed the
+    backend resolved.
+- `GravityUp` is the shared helper. It sums the backend's uniform gravity and
+  its point-mass field the same way the integrator does, so a mode and a step
+  agree with what actually pulls the body; zero gravity reports world up.
+- `FallResetHeight` is ignored while `GravityAligned` is set: the far side of
+  a planet is legitimately below any Y floor. `FallResetDistance` (distance
+  from spawn, `0` disables) catches a player drifting into space instead, and
+  the new `FallReset` switch turns the out-of-bounds reset off entirely in
+  both modes without clearing the authored thresholds.
+- A mode or body step supplied in code still wins; the flag only fills in the
+  defaults.
+
+### `vcsdk new module` scaffolder
+
+- `vcsdk new module --name <name>` scaffolds a module class library
+  (`ModuleProjectScaffolder` + `templates/module/` in V12-Sdk): a
+  `Finite.V12` reference from the Purr feed, the usual
+  `Directory.Build.props` import, and a README with build/install steps.
+  The generated module is a working example rather than an empty stub: an
+  `IV12Module` that adds a clickable screen-space button
+  (`V12.Components.UI.ButtonComponent` on a screen-space `CanvasComponent`)
+  to `PersistentWorld` and logs each click, showing the live-`GameRoot`
+  pattern (including why the persistent world, not `SelectedWorld`, and why
+  the legacy raycast `ButtonComponent` is the wrong type) instead of leaving
+  first-time module authors to assemble it from the contract docs.
+
+### Mesh colliders for models
+
+- `MeshShape.Custom` colliders (triangle-mesh bodies, previously only
+  reachable through the raw backend contract and voxel terrain) are now a
+  model-facing feature. `element.AddMeshCollider()` adds one to a single
+  mesh-bearing element; `modelRoot.AddMeshColliders(PhysicsBodyType.Static)`
+  walks an imported model tree and gives every mesh part a mesh collider
+  plus a body where missing. `ModelImporter` gained an `AddMeshColliders`
+  option that authors a `Custom` `ColliderComponent` (sized from the part
+  bounds) on every static part at import; in WorldML it persists as
+  `Shape="Custom"` on the part element.
+- `PhysicsLocomotionSystem` now resolves a mesh collider's source mesh by
+  priority (imported `StaticMesh` first, then a custom `MeshComponent`, then
+  any other mesh renderable with triangles), poses mesh-collider bodies from
+  the element's world transform instead of its local transform, and sizes
+  the backend fallback/inertia from the mesh bounds. Model parts nested
+  under a moved or scaled root therefore collide where they render; before,
+  a collider on a part body was created at the part's local (usually
+  identity) transform and snapped back there on the first tick.
+- New `PhysicsBodyDesc.MeshScale`: the Bepu backend bakes local scale into
+  custom-mesh triangles (zero/unset axis = 1; a mirrored scale flips the
+  winding swap back so faces stay outward), and skips out-of-range triangles
+  instead of throwing during body creation.
+- New `MeshColliderComponent` (PHYSICS > Mesh Collider): a grabbing variant
+  that resolves the first mesh with triangles on its element, or first in
+  its descendant subtree (`IncludeDescendants`), and builds the body from
+  it with no `ColliderComponent` needed. Descendant meshes get the relative
+  transform baked into their points. `PhysicsLocomotionSystem` honours it
+  ahead of `ColliderComponent` shape; `AddMeshColliderComponent()` is the
+  game-code form.
+
+### Host pak resolution
+
+- `V12PakResolver` now searches the directory beside the executable for
+  `game.json` (and the executable-name pak) before falling back to an embedded
+  `res://` pak. A Godot export reports its data folder as
+  `AppContext.BaseDirectory`, so a rebuilt sibling pak beside the game exe was
+  ignored and the host kept running the pak embedded in the old export. That is
+  the "my world edits never appear" trap: `vcsdk build` updates the sibling pak,
+  but the game keeps loading the stale embedded one.
+
+### Camera ownership
+
+- `PlayerComponent` and `PlayerViewRigComponent` no longer create a second
+  `IsCurrent` camera when the world already has one. They now check the owning
+  world before claiming the view, so a scene or spectator camera is not
+  silently replaced and a view with no explicit `CameraId` cannot resolve the
+  wrong camera by scene order.
+- NovaV2's fallback `GameCamera` is now gated: a world with no camera but a
+  player stack (`PlayerComponent`, `PlayerViewRigComponent`,
+  `PlayerRigComponent` or `PlayerMotorComponent`) is left alone and logs a
+  warning instead of receiving a host camera. The fallback is also marked
+  `NonPersistentComponent`, so a host-added camera is never saved into a scene.
+- Removed the host-added `AutoMainView` / `AutoMainCanvas`. A
+  `RenderViewComponent` alone only names a camera; without a UI surface and rect
+  the frame producer emitted no view, the renderer published no viewports and
+  the screen showed only the environment sky. Adding the UI surface fixed the
+  camera but put a black canvas strip across the top of the screen. The frame
+  producer already has a single-camera fallback (first `IsCurrent` camera,
+  full viewport) when a world has no authored view, so a host view is not needed:
+  the fallback is now the only path, and the top bar is gone. `V12HostOptions.AutoMainView`
+  was removed with it.
+- `PlayerRigComponent` warns at attach when a physics body is nested under a
+  parent with a transform. Physics runs in world space while the rig writes the
+  element's local transform, so that layout simulates the body at the origin
+  while the view follows the authored offset. Keep `PlayerBody` at the world
+  root (`Docs/PLAYER_RIG.md`).
+- Added `PlayerComponentFlightTests` coverage for both camera cases: an
+  existing current camera wins, and an empty world still gets a current player
+  camera. `CameraOwnershipTests` covers the same contract for
+  `PlayerViewRigComponent` (yield to a scene camera, claim a free view).
+
+### Procedural locomotion (`V12.Skeletal`)
+
+- Added clip-free biped locomotion: `HumanoidRig` (role map plus reference-pose
+  measurements), `ProceduralGait` (distance-driven gait, pelvis solve and
+  two-bone legs), `GaitSettings` / `GaitInput`, and
+  `SkeletalProceduralLocomotionComponent`. It adapts walking and running to
+  measured world speed, so there is no clip to find or author.
+- Added ordered pose stages to `SkeletalManagerComponent`:
+  `AddPoseStage` / `RemovePoseStage`, `SkeletalPoseStage`
+  (`Procedural` / `Ik` / `Final`) and `LastDeltaTime`. Stages run by value, not
+  registration order. `SkeletalIKComponent` now registers as `Ik` instead of
+  subscribing to `PoseUpdated`, so a procedural body and tracked arms compose
+  in a fixed order.
+- Added `SkeletalPoseSolver.RotateBone` and `BoneModelMatrix`, plus a
+  model-space bone rotation in `SkeletalIk`, so procedural solvers can lean a
+  spine or swing a shoulder against the composed pose.
+- The gait derives up, left and forward from the rig's bones, not from world
+  axes. A rig imported Z-up (a glTF whose axis conversion lands in the root
+  element) binds and poses correctly; CesiumMan is the integration check.
+- Added `SkeletalGaitTests`: synthetic-biped invariants (distance-driven phase,
+  no foot sliding during stance, leg reach, swing lift, flight phase, flat
+  soles, idle return, no NaN) plus a CesiumMan bind and walk check.
+- Added `V12-Samples/ProceduralCharacter`, a WASD third-person walk/run sample
+  with no animation clips.
+
+### Live renderer build logs
+
+- `vcsdk sync` now streams child process output as it arrives instead of
+  buffering stdout/stderr until exit, so a long `dotnet publish`, `dotnet pack`
+  or Godot export no longer looks hung.
+- Renderer builds print the queued plan before the pack phase, then the
+  `dotnet publish` command, exit code, staging folder, copy destination,
+  `renderer.json` path, the resolved Godot executable and the export path.
+  `dotnet publish` now defaults to `minimal` verbosity so restore/build
+  progress is visible; `--verbose` still switches it to `normal`.
+- Module packing reports `(n/N)` progress.
+
+### Finite name for the bindings package
+
+- Renamed the NuGet package `V12.Bindings` to `Finite.V12.Bindings`, so
+  `vcsdk sync` and the Purr feed use the same `Finite.V12.*` prefix as every
+  other engine module. The assembly, namespace, project path and Contract
+  `.coi` archive stay `V12.Bindings`, so `using V12.Bindings`,
+  `--bind V12.Bindings.dll` and `V12.Bindings.Tests` are unchanged.
+- `Finite.V12.Pak` now declares the dependency under the new package id, and
+  the SDK module list, the pack script and the architecture tables show
+  `Finite.V12.Bindings`.
+
+### Windowless host and multiplayer connection tests
+
+- Added `V12.Headless`, a pak host with no window and no `RenderPipeline`. It
+  loads content through `V12.Host`, forwards gameplay flags through
+  `GameRoot.LaunchArguments`, and runs the same `GameRoot` a graphical renderer
+  uses. Options cover `--pak`, `--world`, `--fps`, `--ticks`, `--seconds`,
+  `--audio`, `--ui` and `--silent`; `--xr on` is rejected with a clear message
+  because a dedicated server has no tracking service or present target.
+- Registered `headless` as a renderer in the SDK. `vcsdk sync --build-renderer
+  headless` installs it into `~/.purr/renderers/headless/<rid>/`, and
+  `vcsdk build -r headless` deploys the renamed host beside the pak, so a
+  dedicated server uses the same `-r` path as NovaV2 and Rockstar.
+- Added `HeadlessHostTests` for option parsing, pak loading, world selection and
+  the unpaced tick limit, plus `HeadlessConnectionTests` and a reusable
+  `HeadlessNetworkHarness`. The harness runs one server root with a real
+  `NetworkWorldLink` and any number of UDP clients over loopback, with no
+  renderer on either side, and covers join ids, late-join snapshots, targeted
+  snapshot delivery, delegated-element release on disconnect and server ticks.
+
+### Pen tablets and a WorldML whiteboard
+
+- Added `InputPointerKind` and pressure, tilt, inverted-pen and normalised
+  pointer fields to `InputEvent` and `InputSnapshot`. NovaV2 maps Godot's
+  `InputEventMouseMotion.Pressure`, `Tilt` and `PenInverted` into the snapshot,
+  including button events, so a stylus is a first-class pointer device.
+- Added `PenInputComponent`: pressure min/max, exponent, dead zone and
+  frame-rate-independent smoothing, plus `IsPen`, `IsInverted`, `TipDown`,
+  `BarrelDown`, tilt and normalised pointer readouts. Mouse and touch report
+  pressure 1, so existing gameplay keeps working. An inverted pen drives the
+  eraser.
+- Added the `XRWhiteboard` sample. Its board is a `RenderTextureComponent` on a
+  world mesh; `WhiteboardBoardComponent` rasterises strokes into the CPU pixel
+  store and `WhiteboardControllerComponent` maps a camera ray (desktop) or the
+  right hand (XR) to board UV. Pen pressure changes stroke width and alpha.
+- Strokes are saved as `WhiteboardStrokeComponent` elements with compact
+  `u,v,pressure` point strings. `F5` writes the `Strokes` subtree as WorldML and
+  `F9` replaces it and replays the pixels, so the board is ordinary world data
+  and can be hand-edited.
+- Added `PenInputTests` and `WhiteboardTests`, including a WorldML save/load
+  round trip and the sample scene wiring.
+
+### Clients can see their own body, with a local view override
+
+- Removed the client-side "hide my whole avatar" behaviour from
+  `HelloMultiplayer` and `MultiplayerDemo`. A client now renders its own
+  replicated body, so looking down shows the avatar it is standing in.
+- Added `V12.Components.LocalViewOverrideComponent`. It hides chosen elements
+  for the local peer only: `Targets` are always hidden for this viewer,
+  `XrTargets` are hidden only while an XR tracking service is registered, and
+  `OnlyForLocalOwner` (default on) restricts it to the peer that simulates the
+  owner element. `Active` is local presentation state, so other peers keep the
+  full element. Targets accept names (`Head`), exact paths (`XRRig/Head`),
+  parent paths (`../Avatar_1005/Head`) and world-root paths
+  (`/Avatar_1005/Head`), which also covers imported skinned-mesh part elements.
+- Both samples put the component on each spawned avatar with
+  `Targets = "Head"` and `XrTargets = "LeftHand;RightHand"`. The owning client
+  hides the head cube at its first-person camera height and the replicated hands
+  while tracked XR hands are drawn; the host and other clients still see them.
+
+### Join snapshots only go to the joining peer
+
+- `NetworkWorldLink.OnClientConnected` was calling a private `SendSnapshot()`
+  that sent through `_session.Cables.SendData`, so the host broadcast the full
+  world snapshot to **every** connected client whenever anyone joined. Each
+  existing client then replaced its whole world mid-session: its own
+  `Avatar_<playerId>` was rebuilt as a new element while the bootstrap's
+  `_ownAvatar` and `HelloAvatarSyncComponent` still pointed at the detached old
+  one. The client's own body reappeared at its camera (blocking the view) and
+  stopped following the rig, while other peers saw it frozen at spawn. It only
+  looked fine when the same machine hosted and only one client was connected.
+- The snapshot now goes through `NetworkHost.SendToClient(joiningPlayerId)`,
+  so existing clients receive only the new avatar's `WorldDelta`.
+- Both samples keep the `PlayerWelcome` after resolving it and re-bind the owned
+  avatar when the live element is replaced. `HelloAvatarSyncComponent.SetAvatar`
+  gained a `teleport` flag so a rebind keeps the rig where the player stands;
+  `MultiplayerPlayerController.RebindAvatar` keeps prediction and position.
+- `NetworkHost.ConnectedPlayerIds` / `NetworkWorldLink.ConnectedPlayers` expose
+  the live peer ids. `HelloMultiplayer` and `MultiplayerDemo` reconcile their
+  avatar table once per second on the host and remove orphan bodies, so a missed
+  `ClientLeft` can no longer leave a ghost that duplicates in later snapshots.
+- Player ids stay monotonically increasing and are never recycled: they appear
+  in authority grants, voice packets and client commands that can still be in
+  flight after a disconnect, so reusing one would let a late packet apply to the
+  next peer.
+
+### Multiplayer samples: one `--join` switch, no environment variable
+
+- Added `V12.Core.Networking.MultiplayerLaunchOptions`, the shared parser for the
+  host/client switches. `--join <address>[:port]` now takes an inline port
+  (`--join 192.168.0.107:7788`), including bracket IPv6 (`[::1]:7788`), so a
+  client launch is one switch instead of `V12_MP_HOST` plus `--mode client`.
+- `--server` and the run scripts' `--HostAddress` spelling are aliases for
+  `--join`. `--mode`, `--port`, `--solo` and `--off` behave as before.
+- `--host` now takes the address to listen on: bare `--host` binds every
+  interface (`0.0.0.0`, as before), while `--host 192.168.0.107[:7788]` binds
+  only that address. `--bind <address>[:port]` is the explicit spelling and
+  also hosts on its own. This flips the old "`--host <address>` means join"
+  shorthand: use `--join`, or keep `--mode client --host <address>` for the
+  old meaning. `NetworkHost` gained a bind-address constructor and
+  `ResolveBindAddress`; a specific IPv4 bind disables LiteNetLib's IPv6
+  socket so nothing else on the machine answers on the port, and
+  `NetworkWorldLink.Host` gained `IPAddress`/`string` bind overloads plus a
+  `BindAddress` property. `V12_MP_BIND` is the matching environment fallback.
+- `MultiplayerDemo` and `PhysicsPlayground` now read `GameRoot.LaunchArguments`
+  like `HelloMultiplayer` already did. Previously only the Hello sample honoured
+  the switches; the other two read environment variables only, which is why a
+  `--mode client` launch still needed `V12_MP_HOST` set. The `V12_MP_MODE`,
+  `V12_MP_HOST`, `V12_MP_BIND` and `V12_MP_PORT` variables stay as fallbacks, and
+  a port in the host, bind or join address wins over `--port`.
+- Added `MultiplayerLaunchOptionsTests` and updated the three sample READMEs.
+
+### Environment capture follows the rendered world
+
+- `RenderEnvironmentCapture` now reads the `EnvironmentComponent` of the world
+  the active scene views render, not just the focused world. Tool hosts keep
+  their chrome world focused while the viewport targets the edited scene world,
+  so a scene's sky, ambient, shadows and fog were silently ignored in the
+  editor (and during Play). Fallback order is view world, focused world,
+  persistent shell, so an editor scene with no environment still gets the
+  chrome's dark clear.
+- `GameRoot`/world states are unchanged: games whose views render their own
+  focused world resolve to the same environment as before.
+- `NovaV2Renderer` re-claims the viewport `World3D` environment on each frame.
+  `NovaV2Runtime` seeds the UI backdrop into that slot at startup (for hosts
+  with an `IUiBackdrop`), which detached the renderer's own environment
+  resource: every later sky/ambient/fog/shadow value was written to a resource
+  the viewport no longer rendered. Scene environments now reach the screen in
+  the editor and in any host with a backdrop.
+
+### NovaV2 input and pak module loading
+
+- NovaV2 registers the host input actions on every run, not only when it builds
+  the built-in demo world. Packed gamepaks previously received no
+  `move_forward` / `move_backward` axes, so the stock `PlayerComponent` could
+  not move, and `fly_up` / `fly_down` / `interact` were dead too.
+- Host key bindings carry a physical keycode and a logical keycode. Real
+  keyboards still bind by position, while synthetic and remote input that only
+  reports a keycode now drives the same actions.
+- `PlayerComponent` applies `_yaw` to the player element in fly mode. The
+  camera carries pitch only, so flying could pitch but never turn left or
+  right even when movement input arrived.
+- NovaV2 mouse look resolves the local player from the selected world as well
+  as the persistent shell world. `GameRoot.Player` only searches
+  `PersistentWorld`, so a packed gamepak's player never received
+  `AddMouseDelta` and the camera could not rotate.
+- `GamepackLoader` and `V12PakLoader` reuse an assembly the host already
+  provides instead of warning that an assembly with the same name is already
+  loaded. This happens when an optional module is installed in the renderer
+  slot and also shipped through `<V12PakExtension>`.
+- Added `PlayerComponentFlightTests`: forward input flies toward -Z and mouse
+  look yaws the player while flying.
+
+### V12.Voxel: distance LOD, streaming, and collision
+
+- `VoxelChunkKey` now carries an LOD `Level`. Level 0 is the base voxel lattice;
+  level *L* samples every `2^L`-th voxel and covers `2^L` times the ground, while
+  origins stay on the base lattice so same-level chunks remain crack-free.
+- New `VoxelLodSelection` (pure octree over the chunk grid) picks the loaded set
+  for a viewpoint. The finest ring is `DetailDistance` at full voxel size, each
+  ring outward doubles the spacing, and the coarsest ring always covers the whole
+  planet. `MaxLoadedChunks` is a hard cap.
+- `VoxelPlanetComponent` streams chunks in and out under a per-tick budget with
+  coarsest-first initial fill, nearest-first afterwards. Unloaded chunks release
+  their cached density grid. New `DetailDistance`, `ViewDistance`,
+  `LodHysteresis`, `MaxLoadedChunks`, `ChunksPerTick`, `SelectionInterval`,
+  `AutoViewpoint`, `Focus` and `Skirts` settings, plus `SetViewpoint` for
+  servers and scripted scenes.
+- `VoxelSurfaceNets` meshes at the key's LOD spacing and generates border skirts
+  for chunks that meet a coarser ring. The base noise is band-limited per level
+  (`VoxelField.SampleBase(p, sampleSpacing)`), so distant rings do not alias.
+- `VoxelTerrain.Raycast` skips the solid core in one step and marches only the
+  crust shells. Edits inside the ray disable the skip, so carved tunnels still
+  pick. `Apply` now records `EditMin`/`EditMax` and updates cached grids at every
+  loaded LOD.
+- New chunk lifecycle events on the component (`ChunkLoaded`, `ChunkRebuilt`,
+  `ChunkUnloaded`), `TryGetChunk`, `GetLoadedChunkKeys`, `SelectedChunkCount`,
+  `PendingChunkCount` and `LastStreamMilliseconds` for diagnostics and adapters.
+- **Sector merging.** Chunks are grouped per LOD level (`VoxelSectorKey`) and
+  concatenated into one `VoxelSectorMesh`, which is the draw item. Chunk elements
+  stay as inactive data holders so the collision adapter can still read their
+  arrays; capture skips them. The shipped 500 m sample goes from 768 chunks to
+  40 draw items. `SectorMerging`, `SectorChunks` and `SectorsPerTick` are
+  component settings.
+- **Threaded meshing.** `VoxelAsyncMesher` runs surface-nets and sector merges on
+  the thread pool. The game thread snapshots a chunk's density grid (or the
+  sector's chunk mesh references) and installs finished arrays; no ECS or
+  renderer state is touched off-thread. A per-chunk edit version discards a job
+  that sampled before a brush. `ThreadedMeshing` and `MesherThreads` control it;
+  setting `ThreadedMeshing = false` restores the synchronous path.
+- New optional package **`V12.Voxel.Physics`** (`Finite.V12.Voxel.Physics`):
+  `VoxelColliderComponent` gives level-0 chunks inside `CollisionRadius` static
+  `MeshShape.Custom` bodies through the engine `IPhysicsBackend` contract. It
+  references only `V12.Voxel` and `V12-Engine`, so `V12.Voxel` stays physics-free.
+- **`V12.Physics` custom meshes now convert winding.** Bepu meshes are one-sided
+  and take the opposite winding from the engine's documented counter-clockwise
+  render convention. `BepuShapeFactory` swaps the second and third index so a
+  mesh that renders front-facing also collides and raycasts from that side.
+  Previously every `MeshShape.Custom` collider faced inward: rays passed through
+  the visible surface and only hit it from inside the geometry.
+- `V12.Architecture.Tests/VoxelCollisionTests` proves the whole stack end to end:
+  a voxel chunk mesh is raycastable from outside, and a Bepu character body under
+  point gravity falls onto streamed terrain and stays grounded.
+- `V12-Samples/VoxelPlanet` is now a walkable 500 m planet: point-mass gravity,
+  a character body, terrain collision, a spherical first-person controller and
+  the terrain tool. The sample registers `BasicRegistry` and clears uniform
+  gravity. It ships a 44,104-chunk full-resolution surface, keeps ~768 chunks
+  loaded and merges them into 40 sector draw items.
+- `V12.Voxel.Tests` now covers level-2 seam watertightness, LOD selection bounds
+  and coverage, skirt geometry, shell-skipping raycasts, coarse-cache edit
+  propagation, sector merge concatenation, the shipped sample-scale selection,
+  and a headless asynchronous component stream with sector merging.
+- `V12.Architecture.Tests` gains boundary checks for the new package. Docs:
+  `docs/VOXEL.md`, `V12.Voxel/README.md`, `V12.Voxel.Physics/README.md` and the
+  sample README describe the LOD, streaming, sector merging, threaded meshing and
+  collision design.
+
+### V12.Atmosphere: clients, insulation and package docs
+
+- The environment service now scans **loaded** worlds, not just the simulated
+  set. A client's remote game world (and a paused preview world) is sampled
+  correctly; `Sample(point)` previously returned the fallback air for a client
+  world because `WorldAuthority.Remote` sets `Simulated = false`.
+- `EnvironmentProbeComponent` runs on every peer
+  (`ComponentSimulationScope.Everywhere`), so a client HUD samples the world it
+  renders even when the player body is host-simulated.
+- Mutable compartment and volume state is marked `[Sync]`: pressure, oxygen,
+  temperature, leak rates, priority, enable state and runtime-driven volume
+  fields replicate instead of living only on the simulating peer.
+- A sealed compartment is now insulated by default
+  (`TemperatureLeakRate = 0`). `Seal()` closes gas and temperature exchange;
+  `OpenLeak(rate, temperatureRate)` derives a slower temperature rate for a
+  breach unless one is passed. New `Heat()` / `Cool()` hooks let a heater or
+  life-support script warm or cool a room.
+- `VolumeM3` now actually scales the gas leak rate, against a 30 m³ reference.
+- Region composition is layered: a volume edge blends into the next lower region
+  (a pool inside a room blends into the room, not the bare planet).
+  `SampleExcept(point, region)` lets a compartment equalise with its
+  surroundings, so a submarine leaks toward water rather than planet air.
+- `Sample`/`SampleOutside` rebuild the cache when an element add/remove is
+  pending, and `Initialize` no longer caches an empty world set before gamepaks
+  load. Components no longer call `Ensure()` from `OnAttach`, so building a
+  world before a `GameRoot` exists does not throw.
+- Fixed `EnvironmentProfileComponent.SampleHere()` always sampling altitude 0;
+  added `SampleAt(point)`. Fixed the `SoundSpeed` and `Wind` documentation to
+  match the implementation. `BlendDistance` is clamped to the volume's
+  half-thickness so a large soft edge cannot leave the centre part-blended.
+- `EnvironmentProfile.SampleAtAltitude` now eases the temperature from the
+  tropopause clamp (-90 C) to the -270 C vacuum baseline over four scale
+  heights above the vacuum threshold. The first vacuum sample previously
+  snapped straight from -90 C to -270 C at the edge of the atmosphere.
+- Packaging/docs: `tools/pack-purr.ps1` now packs `Finite.V12.Atmosphere`, the
+  `V12.All` description lists it, and the package README documents the renderer
+  slot / `V12PakExtension` / WorldML pin requirements. New tests cover remote
+  worlds, probe scope, volume-scaled leaks, sealed temperature, submerged
+  compartments and layered volume edges.
+
+### V12.Voxel planet generator docs
+
+- Added `V12.Voxel/README.md`, a full guide to the voxel planet generator:
+  settings, `VoxelPlanetComponent`, `VoxelTerrain`, chunking, surface-nets
+  meshing, brushes, raycasts, strata colour, persistence and limits. The package
+  now packs the README, and `NoiseOctaves` is exposed on the component and
+  inspector to match `VoxelPlanetSettings`.
+
+### Atmosphere Planets sample
+
+- New `V12-Samples/AtmospherePlanets` demo: a 12,000 km-circumference
+  Earth-like homeworld and a 600 km moon/Mars analogue, both with
+  `EnvironmentProfileComponent`s and one player `EnvironmentProbeComponent`.
+- The stock `PlayerComponent` flies the camera; a sample
+  `AtmosphereFlyController` adds mouse capture, scroll-wheel speed control,
+  shift boost and the HUD readout.
+- Optional volumetric fog is driven from the live atmosphere sample: dense blue
+  haze in breathable air, faint ochre haze in thin Mars air, off in vacuum.
+  `R` toggles volumetric fog at runtime.
+- The camera now clips 10 m to 12,000 km instead of 1 m to 100,000 km. The old
+  ratio broke Godot's float32 projection: `far - near` rounded back to `far`,
+  the far plane collapsed to a zero normal, and the renderer logged
+  `create_frustum_points` errors every frame. The new ratio (1.2e6) still covers
+  both bodies. The limit is documented on `CameraComponent` in
+  `COMPONENT_REFERENCE.md`.
+- The space backdrop is now the SpaceFlight nebula panorama
+  (`Assets/skybox_space.jpg`), so vacuum shows a star field instead of the solid
+  near-black fallback.
+- Terra and Cinder use the SpaceFlight Earth and Mars day maps as material
+  textures. `PlanetSphereMesh.UseVertexColors` opts out of the procedural
+  palette when a scene supplies a texture, so the map is not tinted by the
+  fallback colours. Terra's map is offset half a turn (`Uv1OffsetX=0.5`) so the
+  opening view lands on the Pacific/Americas rather than the brown Asia/Africa
+  cap.
+- A neutral `CameraKey` directional light is parented to the player camera, so
+  the face you look at is always lit; the warm sun and cool fill remain fixed.
+- Volumetric fog is now off by default and uses a lighter density/length when
+  `R` enables it, so the planet day maps are not washed into a flat cyan fog.
+- Mouse-wheel flight speed doubles per notch, so a few notches move from 2,000
+  m/s into the hundreds of thousands.
+- Added an architecture test that parses the sample scene and verifies both
+  profiles, the player rig, the planet meshes and a breathable homeworld
+  sample. The environment service now notices a newly opened world even when a
+  probe built the cache during world parsing.
+
 ### Render textures
 
 - New user-owned render textures (`RENDER_TEXTURES.md`): named CPU-writable
@@ -272,7 +934,7 @@ All notable engine and tooling changes. The gameplay-facing rules live in
     not start inside each other at the scene's authored position.
 - `run-host.ps1` and `run-client.ps1` now resolve the renderer build in
   `PURR_HOME/renderers/<name>/<rid>` (preferring `NovaV2.console.exe`) before the
-  old `D:\releases` fallback. `-UseGame` still runs the Godot editor, which is
+  old fixed releases-folder fallback. `-UseGame` still runs the Godot editor, which is
   much slower; use the renderer build to measure performance.
 - Tests: `LocalRig_MovesPlayerAndCamera`, `HostingWithKeyboard`,
   `AvatarSync_FollowsTheLocalRig`, `InactiveElement_IsNotCaptured`.

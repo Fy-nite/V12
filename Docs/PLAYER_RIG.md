@@ -222,9 +222,14 @@ falls back to a `Box` of `1 x 2 x 1`. Always author the collider you mean.
   subtracts a capsule that is not there and leaves the camera below the floor.
 - **Spawn at the capsule's half-height.** A 1.8 m capsule centred at `Y=0` starts
   half-buried; put its centre at `0.9` on flat ground.
-- **Do not add a second mover.** `PlayerRigComponent`, `PlayerMotorComponent` and
-  `LocomotionComponent` share `ExclusiveGroup = "PlayerMotion"`; the second one
-  fails the load rather than competing for the body.
+- **Do not add a second mover.** `PlayerRigComponent` and `LocomotionComponent`
+  share `ExclusiveGroup = "PlayerMotion"`; the second one fails the load rather
+  than competing for the body.
+- **A player camera yields to an existing current camera.** `PlayerComponent`
+  and `PlayerViewRigComponent` only set `IsCurrent` when no other camera in the
+  world is current. If a scene or spectator camera already owns the view, the
+  player camera stays off until that camera stops being current (or the view
+  names the player camera explicitly).
 - **`MouseSensitivity` and `LookSpeed` are different knobs.** The mouse uses
   `MouseSensitivity` (radians per pixel); the stick and arrow keys use
   `LookSpeed` (radians per second).
@@ -284,7 +289,7 @@ constructs the object, not a global service registry. The built-in flags
 (`XrInput`, `DesktopInput`, `AutoInput`, `NullInput`, `Walk`, `PhysicsBody`) are
 that convenience for the common cases.
 
-The rig, the legacy `PlayerMotorComponent` and `LocomotionComponent` all claim
+The rig and the legacy `LocomotionComponent` both claim
 `ComponentEntry.ExclusiveGroup = "PlayerMotion"`. An element cannot hold two of
 them, so a half-migrated scene fails at load instead of running two movers. To
 migrate, remove the old mover from the element; do not add the rig beside it.
@@ -314,6 +319,51 @@ turns the yaw, optional sprint multiplier. It emits `DesiredVelocity`; a
 `KinematicBodyStep` integrates it. `PhysicsCharacterBodyStep` turns the same
 command into a character-controller velocity and reads the physics result back.
 
+### Spherical gravity (a player on a planet)
+
+The whole stack is world-up by default: `WalkMotionMode` builds its basis in the
+XZ plane, and both physics steps treat world Y as vertical. On a planet that is
+wrong in three separate places — the heading is not tangent, a jump pushes along
++Y instead of away from the ground, and radial velocity reads as horizontal speed
+and gets cancelled every tick.
+
+`PlayerRigComponent.GravityAligned` swaps in the radial versions:
+
+```xml
+<Component type="PlayerRigComponent" PhysicsBody="True" Walk="True"
+           GravityAligned="True" FallResetDistance="250" />
+```
+
+| Piece | What changes |
+|---|---|
+| `SphericalWalkMotionMode` | Up comes from the gravity field, the heading is carried and re-projected onto the tangent plane each tick, look turns around the local up, and `PlayerBody.Orientation` is published so the view rig tilts with the surface |
+| `GravityAlignedBodyStep` | Jump is an impulse along up, and the velocity it shapes is the tangent component, so the radial component the backend integrated survives |
+| `FallResetHeight` | Ignored in this mode: the far side of a planet is legitimately below any Y floor. Use `FallResetDistance` (distance from spawn, `0` disables) |
+| `FallReset` | Master switch for the out-of-bounds reset, in both modes. `FallReset="False"` keeps the rig wherever physics puts it; the thresholds stay authored, so turning it back on needs no retune |
+
+`GravityUp` (V12.Basic) is the shared helper: it sums the backend's uniform
+gravity and its point-mass field exactly as the integrator does, so the mode and
+the step agree with what actually pulls the body. Zero gravity reports world up,
+so a scene without a field still works.
+
+The field itself comes from `GravitySourceComponent` — see
+[`BUILDING_GAMES.md#space-and-point-gravity`](BUILDING_GAMES.md#space-and-point-gravity).
+A point-gravity scene must also zero the backend's uniform gravity, or the two
+add together.
+
+Notes:
+
+- A physics body is required. `GravityAligned` picks a radial *body step*; a
+  kinematic rig with no physics body keeps `KinematicBodyStep`, which is planar
+  and does not apply gravity at all.
+- The desktop view rig uses `PlayerBody.Orientation`, so the camera horizon
+  follows the surface. XR keeps yaw-only on purpose: the origin copies that
+  rotation every frame, so roll would turn the whole world sideways.
+- Choosing a mode or step in code still wins; `GravityAligned` only fills in the
+  defaults.
+- Reading `GravityUp` directly is enough for bespoke behaviour (a water mode, a
+  jetpack) that does not want the whole walk stack.
+
 See [`PLAYER_PHYSICS_AND_PREDICTION.md`](PLAYER_PHYSICS_AND_PREDICTION.md) for the
 body steps, Boneworks-style constraints, and the prediction overlay.
 
@@ -330,21 +380,31 @@ the laser hit, never the body.
 | `HelloXR` | Migrated. `PlayerRigComponent` with XR input and walk; the controller handles grab and reset only |
 | `AvatarXR` | Migrated. Rig moves the player; the avatar rides along and IK follows the head/hands |
 | `ControllerDemo` | Not migrated. It is a raw gamepad/input demo on purpose |
-| `PhysicsPlayground` | Migrated. Dynamic capsule on the rig (`PhysicsBody="True"`, `AutoInput="True"`), ground probe on, `PlayerViewRigComponent` carries the camera/XR origin, and platform carry feeds `ExternalVelocity` |
+| `PhysicsPlayground` | Migrated to the player tree: one `Player` element with the dynamic capsule, the rig and the view rig, camera/XR origin as children (`ChildrenFollow="True"`), and platform carry feeding `ExternalVelocity` |
+| `ToolTest` | Desktop tool demo on the tree: laser, `world-editor` tool, mode keys, and three raycast buttons that prove the aim port |
 | `VehicleDemo` | Migrated. Dynamic capsule on the rig; `SeatComponent` anchors it to cars built by `V12.Vehicle`, and `F` enters or leaves the driver seat |
 | `MultiplayerDemo` | Not migrated. It needs the prediction overlay that reconciles from host state |
 | `SpaceFlight`, `VoxelPlanet` | Not migrated. They need fly modes |
 | `SkinnedCharacter`, `UiShowcase`, `HelloDotnet` | No local player; nothing to migrate |
 
-## Split player (physics body plus view rig)
+## The player tree
 
-A physics or XR player separates the simulated capsule from the floor origin. The
-rig goes on the body element; the view rig goes on the floor element and only
-follows:
+A player is one authored element tree. The element that carries the physics body
+also carries the rig, and everything presentational hangs off it:
 
 ```xml
 <Element name="Player">
-  <Component type="PlayerViewRigComponent" EyeHeight="1.6" FloorOffset="0.9" />
+  <LocalTransform>
+    <Position>0,0.9,8</Position>
+  </LocalTransform>
+  <Component type="RigidBodyComponent" Mass="1" CanSleep="False" />
+  <Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+  <Component type="PhysicsBodyComponent" BodyType="Dynamic" LockRotation="True"
+             GroundProbeDistance="1" />
+  <Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" />
+  <Component type="PlayerViewRigComponent" ChildrenFollow="True"
+             EyeHeight="1.6" FloorOffset="0.9" />
+
   <Element name="DesktopCamera">
     <Component type="CameraComponent" Projection="Perspective" Fov="70"
                NearClip="0.05" FarClip="160" IsCurrent="True" />
@@ -354,14 +414,74 @@ follows:
     <!-- Head and hands -->
   </Element>
 </Element>
-
-<Element name="PlayerBody">
-  <Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
-  <Component type="PhysicsBodyComponent" BodyType="Dynamic" LockRotation="True"
-             GroundProbeDistance="1" />
-  <Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" />
-</Element>
 ```
+
+`ChildrenFollow="True"` is the difference from the older layout: the view rig
+places the camera at `EyeHeight - FloorOffset` above the capsule centre and the
+XR origin at `-FloorOffset`, instead of moving a separate floor element. The
+sibling layout (floor element plus separate `PlayerBody`) still works with the
+flag off, and is marked `// TODO: remove this` in the source.
+
+Why the tree rather than two siblings:
+
+- one element to spawn, despawn, replicate or mark `NonPersistentComponent`;
+- one root for a floating-origin rebase, with the children following for free;
+- no name-based body lookup: the rig and the body are on the same element;
+- the camera inherits the body's orientation, which is what makes a level horizon
+  on a round planet work.
+
+### The body can be nested
+
+The rig no longer has to sit at the world root. A player under a planet group, a
+room, or a moving platform is created and simulated in world space, and the
+element keeps its parent-local pose (`ElementSpace` converts, in both directions,
+for creation, the dynamic and character sync, kinematic movers and the socket
+path). Spawn seeding, `Teleport` and `ResetToSpawn` take and store world poses.
+
+The one unsupported parent is one whose world matrix has shear or a mirror, since
+no local pose can reproduce it; the rig logs that once at attach. Keep player
+parents to translate, rotate and uniform scale.
+
+### Who writes the pose
+
+- Position: the physics system, converted world to parent-local on write-back.
+- Rotation: the rig. Every tick it publishes the view orientation to the body
+  element: yaw for a planar walk, the full surface basis for `GravityAligned`, or
+  the carrier rotation when seated. Children (camera, XR origin, capsule visual)
+  inherit it. The physics system does not overwrite it for a rig-driven element,
+  so capsule contact rotation can never roll the view.
+- An unlocked dynamic body also receives the surface orientation on the backend,
+  so its capsule matches the ground. A locked body keeps contacts out of the
+  view entirely.
+
+### Aiming
+
+Gameplay asks the player where it is pointing, not a camera by name:
+
+```csharp
+if (viewRig.TryGetAimRay(out var origin, out var direction, out var source)) { }
+```
+
+or, from any element in the tree:
+
+```csharp
+var aim = ToolAim.PlayerAim(playerElement, xr: viewRig?.IsXr == true);
+```
+
+Desktop resolves the camera child, XR the tracked right hand, and the player's
+own forward if neither exists (headless, a test). The search is scoped to the
+player subtree first, so a spectator camera elsewhere in the scene cannot steal
+the ray. `PickupSystem` and `ButtonSystem` use this, which is what lets the
+laser, grabber, tools and buttons share one ray instead of the old
+`PlayerComponent.GetAimRay()` special case.
+
+### Multiplayer
+
+Keep the local player tree out of replication. One `NonPersistentComponent` on
+the player root marks the whole subtree transient, because
+`NonPersistentComponent.IsTransient` walks ancestors. Remote peers see a separate
+replicated avatar that mirrors the rig pose (the `HelloMultiplayer` pattern);
+never nest the camera under a replicated avatar.
 
 The body's `LocalTransform` should place the capsule centre at half its height.
 The full annotated version, including spawn poses and the rigid-body settings, is

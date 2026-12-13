@@ -817,7 +817,9 @@ against a local transport, not first attempted over a network.
 - Add JSON config and `--config`, with schema validation.
 - Add `IGamepackSource` with the local implementation only.
 - Add manifest hashes and verification for local packs.
-- Exit criterion: standalone headless boots from config with no VNode.
+- Exit criterion: standalone headless boots from config with no VNode. The
+  `V12.Headless` host is the shell for this; it already loads its pak through
+  `V12.Host` and simulates with no render pipeline.
 
 ### Phase 2: global ids and region-scoped lookups
 

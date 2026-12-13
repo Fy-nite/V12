@@ -111,7 +111,7 @@ public sealed class SkeletalIKComponent : ComponentBase
     public override void OnDetach(IWorldElement worldElement)
     {
         if (_subscribed && _manager is not null)
-            _manager.PoseUpdated -= OnPoseUpdated;
+            _manager.RemovePoseStage(OnPoseUpdated);
 
         _subscribed = false;
         _manager = null;
@@ -154,7 +154,7 @@ public sealed class SkeletalIKComponent : ComponentBase
 
         if (_subscribed) return;
 
-        _manager.PoseUpdated += OnPoseUpdated;
+        _manager.AddPoseStage(SkeletalPoseStage.Ik, OnPoseUpdated);
         _subscribed = true;
     }
 

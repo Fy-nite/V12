@@ -10,11 +10,17 @@ For static geometry, use `ModelImporter.Import` too - see
 ```
 V12.Skeletal
 ├─ Components
-│   SkeletalManagerComponent      rig, asset, clips, animator
+│   SkeletalManagerComponent      rig, asset, clips, animator, ordered pose stages
 │   SkeletalPlayerComponent       clip / time / speed / loop / pause
 │   SkeletalBoneAttachmentComponent
+│   SkeletalIKComponent           XR head/hand IK, runs as the Ik stage
+│   SkeletalProceduralLocomotionComponent
 │   SkinnedMeshComponent          one part reference (geometry + bone streams)
 │   SkinnedMeshRendererComponent  draw link / ISkinnedMeshRenderable
+├─ Locomotion
+│   HumanoidRig                   bone roles and reference-pose measurements
+│   ProceduralGait                clip-free gait generator
+│   GaitSettings / GaitInput      tuning and per-frame movement
 ├─ ISkeletalAnimator / ISkeletalBackend
 │   └─ ProwlMotionAnimator        default backend ("prowl")
 └─ (import lives in the engine: V12.Components.Renderables.ModelLoader)
@@ -81,6 +87,8 @@ advances on `Update`.
 | `LocalPose`, `BoneLocals`, `BoneParents`, `InverseBindPoses` | Pose for renderers and gameplay. |
 | `BoundsMin`, `BoundsMax`, `Height`, `GroundOffset` | Skinned reference-pose bounds. |
 | `IndexOfBone(name)`, `GetBoneModelMatrix(index)` | Bone lookup and model-space pose. |
+| `AddPoseStage`, `RemovePoseStage` | Ordered pose overrides after the animator sample. |
+| `LastDeltaTime` | Delta of the frame being posed, for stages that integrate. |
 
 ### `SkeletalPlayerComponent`
 
@@ -222,6 +230,95 @@ a target. Swapping backends keeps the pose.
 solved toward the XR head and hand elements. It imports the model from
 `AvatarXRGamePack.OnStart` and reuses the manager already authored in the scene.
 
+## Procedural locomotion (no clips)
+
+`SkeletalProceduralLocomotionComponent` generates walking and running with no
+animation asset. It is the answer to a project that has no good clips: the gait
+adapts to speed, so one system covers a slow walk, a sprint and a stop.
+
+```csharp
+var character = new Element("Character");
+character.AddComponent(new SkeletalManagerComponent { AssetPath = "v12://Assets/CesiumMan.glb" });
+character.AddComponent(new SkeletalProceduralLocomotionComponent
+{
+    WalkSpeed = 1.4f,
+    RunSpeed = 3.2f,
+});
+```
+
+The component measures the character's planar speed from its own world movement,
+so it does not depend on the player rig or a controller. `SpeedOverride` forces a
+speed for scripted characters.
+
+> WorldML resolves component types among **loaded** assemblies. The host
+> preloads the V12 modules it ships, so a scene can normally author this
+> component. A gamepak that loads `V12.Skeletal` itself should add the component
+> from `OnStart` after the import, as `ProceduralCharacter` does, so it does not
+> depend on when the module assembly was loaded.
+
+### How it works
+
+1. `HumanoidRig` binds bone roles (hips, spine, both legs, optional arms and
+   toes) from the asset and measures segment lengths, foot positions and the
+   model's own up/left/forward axes in the reference pose. The axes come from the
+   bones, so a Z-up model still works: the importer folds a glTF's axis
+   conversion into the root element, and model space stays Z-up on that path.
+2. `ProceduralGait` advances a phase by **travelled distance**, not time. During
+   stance the foot moves backward in model space at body speed, so it reads as
+   planted while the element moves under it. Cadence follows from stride; if the
+   stride is clamped by leg reach, the cycle speeds up instead of the foot sliding.
+3. A pelvis solve bobs and sways the hips, then lowers them until both planted
+   legs can reach their feet. That is what puts a bend in the knee.
+4. Two `SkeletalPoseSolver.SolveTwoBone` calls put the ankles on their targets,
+   with the knees poled forward. The feet are rotated back to their bind
+   orientation so the soles stay flat.
+5. Spine lean, chest counter-rotation and arm swing are applied as model-space
+   rotations with `SkeletalPoseSolver.RotateBone`.
+
+The solver resets every bone to the reference local before writing, so it owns
+the whole pose for the frame. A clip that is still playing on the animator does
+not leak through.
+
+### Pose stages
+
+`SkeletalManagerComponent.AddPoseStage(stage, handler)` registers an ordered
+override that runs after the animator copies its pose and before the frame is
+captured. Stages run by value, not registration order:
+
+| Stage | Used by |
+|---|---|
+| `Procedural` | `SkeletalProceduralLocomotionComponent` |
+| `Ik` | `SkeletalIKComponent` |
+| `Final` | attachments and probes that read the settled pose |
+
+`SkeletalIKComponent` registers as `Ik`, so an XR avatar keeps tracked arms on
+top of a procedural body. `PoseUpdated` still fires after every stage for
+last-chance overrides.
+
+### Rig binding
+
+A biped needs a hips bone and both legs. Roles are matched against a name alias
+table that covers Mixamo, generic `<side>thigh`/`shin`/`foot` names and
+CesiumMan's `leg_joint_L_1` naming. Spine, chest, arms and toes are optional. For
+an opaque rig, set `RigOverrides`:
+
+```csharp
+new SkeletalProceduralLocomotionComponent
+{
+    RigOverrides = "LeftUpperLeg=l_upper;LeftLowerLeg=l_lower;LeftFoot=l_end;" +
+                   "RightUpperLeg=r_upper;RightLowerLeg=r_lower;RightFoot=r_end",
+}
+```
+
+`GroundProbeDistance` casts below each foot and feeds the hit height back into
+the gait, so steps and slopes bend the legs. It needs a registered physics
+backend; `GroundIgnoreBody` excludes the character's own collider. The first
+successful probe is used to calibrate the true floor (the mesh sole sits below
+the ankle joint), and `RecalibrateGround()` re-reads it after a teleport.
+
+`V12-Samples/ProceduralCharacter` is the runnable reference: CesiumMan walking
+and running with WASD, no clips, and a chase camera.
+
 ## Limitations
 
 - **Multiple skins merge into one bone table.** A file with two unrelated
@@ -235,3 +332,10 @@ solved toward the XR head and hand elements. It imports the model from
 - **Graphs and humanoid retargeting** exist in Prowl.Motion but are not exposed
   as components yet. IK is engine-side now (`SkeletalIk`); graphs are still
   unexposed.
+- **Procedural locomotion owns the whole pose.** There is no layered blend of a
+  procedural lower body with an authored upper-body clip yet; a hybrid would run
+  as a second stage that only writes the arms and spine.
+- **Procedural feet stay flat** to the reference foot orientation. Toe-off and
+  heel-roll would be an extra foot-rotation curve on the same solve.
+- **Procedural feet are not re-aimed around turns.** A very tight turn can skate
+  the planted foot slightly; normal arcs are fine.

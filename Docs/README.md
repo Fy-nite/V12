@@ -35,6 +35,7 @@ and authoring tools.
 | `PLAYER_RIG.md` | Shared local player: one intent pipeline, exclusive input source and motion mode, remote/null sources |
 | `VEHICLE.md` | `V12.Vehicle`: raycast suspension, tires and surface grip, drivetrains, wheel presets, driver seats and the demo |
 | `Audio.md` | `V12.Audio` contract, the OwnAudioSharp backend, buses, effects and the game adapter |
+| `MANAGED_AUDIO.md` | Managed C# DSP: procedural sources, reusable effect chains, bus chains, the mixer surface and writing effects |
 | `VOICE.md` | Networked voice chat: listener/speaker/microphone model, Opus pipeline, host relay, threads and limits |
 | `PLAYER_PHYSICS_AND_PREDICTION.md` | Player command and body-step split, physics character controller, prediction overlay, Boneworks-style constraints |
 | `TOOLS.md` | Equipped tools: `ITool`, `ToolComponent`, toolbelt, laser/hit sharing, the factory, the world editor commands/modes, grab sphere, snap surfaces and writable dynamic variables |

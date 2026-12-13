@@ -27,9 +27,12 @@ namespace V12.Atmosphere
     }
 
     /// <summary>
-    /// The single environment query for a world. It composes, in order:
-    /// sealed compartments, explicit volumes (water, gas pockets), the nearest
-    /// planet atmosphere profile, and finally sea-level air.
+    /// The single environment query for a world. It composes the containing
+    /// regions as a priority stack: a sealed compartment or volume with a full
+    /// edge weight replaces the layer below it, and a partial edge weight blends
+    /// into that lower layer instead of always blending into the bare planet.
+    /// Beneath the regions is the nearest planet atmosphere profile, then
+    /// sea-level air.
     ///
     /// Everything else in a game asks this service and stays a module:
     /// health, suits, diving, flight, sound and weather do not talk to each other.
@@ -69,7 +72,14 @@ namespace V12.Atmosphere
             return service;
         }
 
-        public void Initialize(GameRoot gameRoot) => RebuildCache();
+        public void Initialize(GameRoot gameRoot)
+        {
+            // Worlds usually load after GameRoot.Initialize (gamepaks are loaded
+            // afterwards), so building here would cache an empty world set. The
+            // first Sample or Update builds the real cache.
+            _cacheBuilt = false;
+            _rescanPending = true;
+        }
 
         public void Update(GameRoot gameRoot) { }
 
@@ -87,21 +97,50 @@ namespace V12.Atmosphere
         /// <summary>
         /// The environment at a world point. Never returns null: with no profiles
         /// and no regions it is sea-level air, which is the documented fallback.
+        /// Regions compose by priority; a region's edge weight blends into the
+        /// next lower layer (another region when one contains the point).
         /// </summary>
         public EnvironmentSample Sample(Vector3 worldPoint)
+            => SampleCore(worldPoint, excluded: null);
+
+        /// <summary>
+        /// The sample at a world point with one region ignored. Use this for a
+        /// compartment equalising with whatever surrounds it: unlike
+        /// <see cref="SampleOutside"/>, volumes and other compartments still
+        /// count, so a submarine equalises with the water it sits in and a room
+        /// inside a room equalises with the outer room.
+        /// </summary>
+        public EnvironmentSample SampleExcept(Vector3 worldPoint, IEnvironmentRegion? excluded)
+            => SampleCore(worldPoint, excluded);
+
+        private EnvironmentSample SampleCore(Vector3 worldPoint, IEnvironmentRegion? excluded)
         {
-            if (!_cacheBuilt)
-                RebuildCache();
-
+            EnsureCache();
             var outside = SampleOutside(worldPoint);
+            return Compose(worldPoint, maxExclusivePriority: null, excluded, outside);
+        }
 
+        /// <summary>
+        /// Compose one layer of the region stack. The highest-priority containing
+        /// region wins, then blends with the next lower layer using its own edge
+        /// weight. Recursing down means a pool inside a room blends into the room
+        /// at its edge, not into the planet atmosphere.
+        /// </summary>
+        private EnvironmentSample Compose(
+            Vector3 worldPoint,
+            int? maxExclusivePriority,
+            IEnvironmentRegion? excluded,
+            EnvironmentSample outside)
+        {
             IEnvironmentRegion? best = null;
             float bestWeight = 0f;
             EnvironmentSample bestSample = default;
 
             foreach (var region in _regions)
             {
+                if (ReferenceEquals(region, excluded)) continue;
                 if (!region.IsActive) continue;
+                if (maxExclusivePriority is int max && region.Priority >= max) continue;
                 if (!region.TrySample(worldPoint, out var sample, out float weight)) continue;
                 if (weight <= 0f) continue;
 
@@ -122,17 +161,24 @@ namespace V12.Atmosphere
             if (best == null)
                 return outside;
 
-            return EnvironmentSample.Lerp(outside, bestSample, bestWeight);
+            // Fully inside: nothing below can influence the result.
+            if (bestWeight >= 1f)
+                return bestSample;
+
+            var lower = Compose(worldPoint, best.Priority, excluded, outside);
+            return EnvironmentSample.Lerp(lower, bestSample, bestWeight);
         }
 
         /// <summary>
-        /// The sample with regions ignored: planet atmosphere or the default. Useful
-        /// for a sealed compartment equalising toward the outside, or for weather.
+        /// The sample with every region ignored: planet atmosphere or the default.
+        /// Useful for weather that should ignore a cabin, or when a caller really
+        /// wants the bare planet layer. For a compartment equalising with what is
+        /// around it, use <see cref="SampleExcept"/> instead so water and other
+        /// regions still count.
         /// </summary>
         public EnvironmentSample SampleOutside(Vector3 worldPoint)
         {
-            if (!_cacheBuilt)
-                RebuildCache();
+            EnsureCache();
 
             EnvironmentProfileComponent? nearest = null;
             float bestDistance = float.MaxValue;
@@ -155,13 +201,63 @@ namespace V12.Atmosphere
             return nearest.ToProfile().SampleAtAltitude(altitude);
         }
 
+        private void EnsureCache()
+        {
+            // _rescanPending catches element add/remove in a world we already
+            // observe. The world set can also change without an element event:
+            // a probe attached while a world is still being parsed can build the
+            // cache before the world is opened. Compare the loaded set as well
+            // so the next sample sees the newly opened world.
+            if (_cacheBuilt && !_rescanPending && LoadedWorldSetMatches())
+                return;
+
+            RebuildCache();
+            _rescanPending = false;
+        }
+
+        private bool LoadedWorldSetMatches()
+        {
+            int count = 0;
+            foreach (var world in _root.WorldManager.LoadedWorlds)
+            {
+                count++;
+                if (!_observedWorlds.Contains(world))
+                    return false;
+            }
+
+            return count == _observedWorlds.Count;
+        }
+
         private void RebuildCache()
         {
             _cacheBuilt = true;
             _profiles.Clear();
             _regions.Clear();
 
-            foreach (var world in _root.WorldManager.ActiveWorlds)
+            // Loaded, not Active (simulated): a client's game world is a remote
+            // replica with Simulated = false, and a paused/preview world is not
+            // simulated either. Both still have an atmosphere and both must be
+            // queryable. This is what lets a client sample the world it renders.
+            var loaded = new HashSet<World>(_root.WorldManager.LoadedWorlds);
+
+            // Stop listening to worlds that have been closed or unloaded. The
+            // set is small, but an editor session cycles many worlds and the
+            // handlers would otherwise keep every old world alive.
+            var stale = new List<World>();
+            foreach (var world in _observedWorlds)
+            {
+                if (!loaded.Contains(world))
+                    stale.Add(world);
+            }
+
+            foreach (var world in stale)
+            {
+                world.ElementAdded -= OnWorldStructureChanged;
+                world.ElementRemoved -= OnWorldStructureChanged;
+                _observedWorlds.Remove(world);
+            }
+
+            foreach (var world in loaded)
             {
                 // No TickingEnabled filter: the environment is a query, not a
                 // simulation. A paused or preview world still has an atmosphere,

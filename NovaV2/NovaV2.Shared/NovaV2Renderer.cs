@@ -1875,6 +1875,14 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, IRendererSta
 
     private void ApplyEnvironmentLocked(EnvironmentData data)
     {
+        // A host may replace the viewport's World3D environment after this
+        // renderer is constructed: NovaV2Runtime seeds the UI backdrop there.
+        // This renderer owns the frame environment, so take the slot back.
+        // Without this every field below is written to a resource the viewport
+        // no longer renders, and a scene's EnvironmentComponent has no effect.
+        if (_root.GetWorld3D() is { } world && !ReferenceEquals(world.Environment, _environment))
+            world.Environment = _environment;
+
         // The environment is a value record and rarely changes. Setting every
         // Godot environment property every rendered frame was measurable on
         // mobile, especially in XR where a frame is submitted continuously.

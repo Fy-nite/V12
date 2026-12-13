@@ -14,7 +14,7 @@
     <PackageId>Finite.V12.All</PackageId>
     <Version>1.0.0</Version>
     <Authors>Charlie-san; Finite</Authors>
-    <Description>Convenience metapackage for V12: references the engine, Basic, Physics, Gravity, Vehicle, Rendering, Audio, Audio.OwnAudio, Paper, Runtime, Editor, Pak, Skeletal and Voxel modules. Ships no assembly.</Description>
+    <Description>Convenience metapackage for V12: references the engine, Basic, Physics, Gravity, Atmosphere, Vehicle, Rendering, Audio, Audio.OwnAudio, Voice, Paper, Runtime, Editor, Pak, Skeletal, Voxel and Voxel.Physics modules. Ships no assembly.</Description>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <SuppressDependenciesWhenPacking>false</SuppressDependenciesWhenPacking>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
@@ -40,6 +40,7 @@
     <ProjectReference Include="..\V12.Pak\V12.Pak.csproj" />
     <ProjectReference Include="..\V12.Skeletal\V12.Skeletal.csproj" />
     <ProjectReference Include="..\V12.Voxel\V12.Voxel.csproj" />
+    <ProjectReference Include="..\V12.Voxel.Physics\V12.Voxel.Physics.csproj" />
   </ItemGroup>
 
 </Project>

@@ -250,9 +250,13 @@ as from a `.v12pak`. Rebuild the host too whenever `V12.Physics` or
 
 ## Run
 
+From the monorepo root:
+
 ```powershell
-& "C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64.exe" `
-  --path "D:\git\V12-Monorepo\NovaV2\NovaV2.Host" `
+$godot = $env:GODOT_EXE
+if (-not $godot) { $godot = $env:GODOT }
+if (-not $godot) { $godot = (Get-Command godot -ErrorAction Stop).Source }
+& $godot --path "NovaV2\NovaV2.Host" `
   -- --xr-mode off
 ```
 
@@ -302,8 +306,8 @@ If Godot's Vulkan driver crashes on your machine, try the compatibility
 renderer:
 
 ```powershell
-& "C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64.exe" `
-  --path "D:\git\V12-Monorepo\NovaV2\NovaV2.Host" `
+# $godot is set in the Run block above; from the monorepo root:
+& $godot --path "NovaV2\NovaV2.Host" `
   --rendering-method gl_compatibility --rendering-driver opengl3 `
   -- --xr-mode off
 ```

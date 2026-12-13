@@ -398,12 +398,12 @@ gameRoot.PersistentWorld.SpawnPlayer3D(new Vector3(0f, 1.5f, 0f));
 `GameRoot.Player` looks for an element named `Player` in `PersistentWorld`. That
 is the local player shortcut.
 
-For the split desktop/XR rig, use `PlayerMotorComponent` on a floor rig named
-`Player`, with a body named `PlayerBody` in the same scene root (the motor
-resolves it from the rig's root), and the desktop camera / XR head and hands under
-the rig. The motor drives the body, follows it with the floor rig, and switches
-between mouse look and XR look based on whether the host registered an XR tracking
-service. See `docs/BUILDING_GAMES.md` for the component setup.
+For the player tree, put `PlayerRigComponent` and `PlayerViewRigComponent` on
+the element named `Player` (the physics body), and author the desktop camera /
+XR head and hands as its children. The rig simulates the body; the view rig
+places the children (`ChildrenFollow="True"`) and switches between mouse look and
+XR look based on whether the host registered an XR tracking service. See
+`docs/BUILDING_GAMES.md` for the component setup.
 
 ### 6.2 Worlds do not get a player template
 
@@ -442,7 +442,7 @@ Nothing applies either automatically:
 - `WorldMLParser` does not apply a `<SpawnPosition>` block to
   `World.SpawnPosition`, even though the SDK's generated `world.xml` still writes
   one.
-- `PlayerMotorComponent` seeds its private spawn position at `OnAttach` and has
+- `PlayerRigComponent` seeds its private spawn position at `OnAttach` and has
   no public setter. `ResetToSpawn` returns to that seeded point, not to the newly
   focused world's spawn.
 
@@ -477,12 +477,12 @@ Practical consequences:
 The world/scene path is renderer-agnostic, so switching worlds is the same code
 on desktop and in XR. The differences are camera and input:
 
-- **Desktop:** `PlayerComponent` creates a `PlayerCamera3D` child with
-  `CameraComponent.IsCurrent = true`. `PlayerMotorComponent` finds
-  `DesktopCamera` or `PlayerCamera3D` and uses mouse, keyboard and gamepad.
+- **Desktop:** the player element carries the rig and the view rig places the
+  `DesktopCamera` child at eye height. `PlayerRigComponent` uses mouse, keyboard
+  and gamepad.
 - **XR:** `NovaV2XRService` mirrors OpenXR head and hand nodes onto
   `XRHeadComponent` / `XRHandComponent` under the local rig.
-  `PlayerMotorComponent` uses the XR left stick, head-relative movement, smooth
+  `PlayerRigComponent` uses the XR left stick, head-relative movement, smooth
   turn and room-scale offsets. Hand meshes are hidden on desktop by default.
 - **XR rendering:** `NovaV2Renderer.ApplyViewsLocked` deliberately ignores
   snapshot cameras while XR is active and lets the headset camera own the view.
@@ -530,7 +530,7 @@ feedback in a headset. Prefer:
    synchronous. A loading screen gives you a frame, not a progress bar.
 2. **No automatic spawn placement.** `SpawnPosition` and `SpawnPointComponent`
    exist, but the teleport path is commented out and `<SpawnPosition>` is not
-   parsed. `PlayerMotorComponent` has no public spawn setter.
+   parsed. `PlayerRigComponent` has no public spawn setter.
 3. **Unloading is not a complete teardown.** `CloseWorld` with `ClearWorld` calls
    `World.ReplaceFrom`, which drops the tree without `OnDetach`/`OnDestroy`.
    `WorldContentSwap.Replace` does detach, but backend resources still need

@@ -21,8 +21,9 @@ $projectDir = Join-Path $root "NovaV2\NovaV2.Host"
 if (-not $Godot) {
     $candidates = @(
         $env:GODOT,
+        $env:GODOT_EXE,
         (Get-Command godot -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-        "C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64.exe" # should change this based on the users system.
+        (Get-Command 'Godot_v*.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
     ) | Where-Object { $_ -and (Test-Path $_) }
 
     $Godot = $candidates | Select-Object -First 1

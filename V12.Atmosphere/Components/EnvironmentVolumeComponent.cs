@@ -3,6 +3,7 @@ using System.Numerics;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
+using V12.Core.Networking;
 using V12.Core.UI;
 
 namespace V12.Atmosphere
@@ -43,14 +44,20 @@ namespace V12.Atmosphere
         public float Depth { get => _depth; set => SetSync(ref _depth, MathF.Max(0.01f, value)); }
         public float Radius { get => _radius; set => SetSync(ref _radius, MathF.Max(0.01f, value)); }
         public float BlendDistance { get => _blendDistance; set => SetSync(ref _blendDistance, MathF.Max(0f, value)); }
-        public FluidType Fluid { get => _fluid; set => SetSync(ref _fluid, value); }
-        public float PressureKPa { get => _pressureKPa; set => SetSync(ref _pressureKPa, MathF.Max(0f, value)); }
-        public float OxygenFraction { get => _oxygenFraction; set => SetSync(ref _oxygenFraction, Math.Clamp(value, 0f, 1f)); }
-        public float TemperatureC { get => _temperatureC; set => SetSync(ref _temperatureC, value); }
-        public float Density { get => _density; set => SetSync(ref _density, MathF.Max(0f, value)); }
+
+        // Runtime-driven fields replicate. A script that changes a volume (a
+        // depth curve on PressureKPa, a closed door changing the fluid) is seen
+        // by clients instead of only the simulating peer. The shape and size are
+        // authored geometry, so they stay local; Wind is a Vector3 and is left
+        // to the game to replicate if it drives currents.
+        [Sync] public FluidType Fluid { get => _fluid; set => SetSync(ref _fluid, value); }
+        [Sync] public float PressureKPa { get => _pressureKPa; set => SetSync(ref _pressureKPa, MathF.Max(0f, value)); }
+        [Sync] public float OxygenFraction { get => _oxygenFraction; set => SetSync(ref _oxygenFraction, Math.Clamp(value, 0f, 1f)); }
+        [Sync] public float TemperatureC { get => _temperatureC; set => SetSync(ref _temperatureC, value); }
+        [Sync] public float Density { get => _density; set => SetSync(ref _density, MathF.Max(0f, value)); }
         public Vector3 Wind { get => _wind; set => SetSync(ref _wind, value); }
-        public int Priority { get => _priority; set => SetSync(ref _priority, value); }
-        public bool Enabled { get => _enabled; set => SetSync(ref _enabled, value); }
+        [Sync] public int Priority { get => _priority; set => SetSync(ref _priority, value); }
+        [Sync] public bool Enabled { get => _enabled; set => SetSync(ref _enabled, value); }
 
         public bool IsActive => _enabled && Owner != null;
 
@@ -58,8 +65,8 @@ namespace V12.Atmosphere
 
         public override void OnAttach(IWorldElement worldElement)
         {
+            // The service is only needed when something samples the world.
             base.OnAttach(worldElement);
-            EnvironmentService.Ensure();
         }
 
         public EnvironmentSample ToSample() => new(
@@ -93,9 +100,22 @@ namespace V12.Atmosphere
 
             if (inside < 0f) return false;
 
-            weight = _blendDistance <= 0f
+            // A soft edge only exists inside the surface. Clamp it to the
+            // volume's half-thickness so a large BlendDistance cannot leave the
+            // centre permanently part-blended (a 1 m-thick box with a 2 m blend
+            // used to be only 50% volume at its centre).
+            float blend = _blendDistance;
+            if (blend > 0f)
+            {
+                float halfThickness = _shape == EnvironmentVolumeShape.Sphere
+                    ? _radius
+                    : MathF.Min(_width, MathF.Min(_height, _depth)) * 0.5f;
+                blend = MathF.Min(blend, halfThickness);
+            }
+
+            weight = blend <= 0f
                 ? 1f
-                : Math.Clamp(inside / _blendDistance, 0f, 1f);
+                : Math.Clamp(inside / blend, 0f, 1f);
 
             sample = ToSample();
             return true;

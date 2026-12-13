@@ -3,6 +3,7 @@ using System.Numerics;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
+using V12.Core.Networking;
 using V12.Core.UI;
 
 namespace V12.Atmosphere
@@ -29,22 +30,27 @@ namespace V12.Atmosphere
         public override string Description => "Planet atmosphere: pressure, oxygen and temperature by altitude";
 
         /// <summary>Body radius in metres; altitude is distance from the centre minus this.</summary>
-        public float Radius { get => _radius; set => SetSync(ref _radius, MathF.Max(1f, value)); }
-        public float SeaLevelPressureKPa { get => _seaLevelPressureKPa; set => SetSync(ref _seaLevelPressureKPa, MathF.Max(0f, value)); }
-        public float SeaLevelDensity { get => _seaLevelDensity; set => SetSync(ref _seaLevelDensity, MathF.Max(0f, value)); }
-        public float SeaLevelTemperatureC { get => _seaLevelTemperatureC; set => SetSync(ref _seaLevelTemperatureC, value); }
-        public float ScaleHeight { get => _scaleHeight; set => SetSync(ref _scaleHeight, MathF.Max(1f, value)); }
-        public float LapseRatePerKm { get => _lapseRatePerKm; set => SetSync(ref _lapseRatePerKm, value); }
-        public float OxygenFraction { get => _oxygenFraction; set => SetSync(ref _oxygenFraction, Math.Clamp(value, 0f, 1f)); }
-        public float VacuumThresholdKPa { get => _vacuumThresholdKPa; set => SetSync(ref _vacuumThresholdKPa, MathF.Max(0f, value)); }
-        public bool Enabled { get => _enabled; set => SetSync(ref _enabled, value); }
+        [Sync] public float Radius { get => _radius; set => SetSync(ref _radius, MathF.Max(1f, value)); }
+        [Sync] public float SeaLevelPressureKPa { get => _seaLevelPressureKPa; set => SetSync(ref _seaLevelPressureKPa, MathF.Max(0f, value)); }
+        [Sync] public float SeaLevelDensity { get => _seaLevelDensity; set => SetSync(ref _seaLevelDensity, MathF.Max(0f, value)); }
+        /// <summary>
+        /// Surface temperature. A day/night or weather driver can change this at
+        /// runtime; the change follows [Sync] to clients.
+        /// </summary>
+        [Sync] public float SeaLevelTemperatureC { get => _seaLevelTemperatureC; set => SetSync(ref _seaLevelTemperatureC, value); }
+        [Sync] public float ScaleHeight { get => _scaleHeight; set => SetSync(ref _scaleHeight, MathF.Max(1f, value)); }
+        [Sync] public float LapseRatePerKm { get => _lapseRatePerKm; set => SetSync(ref _lapseRatePerKm, value); }
+        [Sync] public float OxygenFraction { get => _oxygenFraction; set => SetSync(ref _oxygenFraction, Math.Clamp(value, 0f, 1f)); }
+        [Sync] public float VacuumThresholdKPa { get => _vacuumThresholdKPa; set => SetSync(ref _vacuumThresholdKPa, MathF.Max(0f, value)); }
+        [Sync] public bool Enabled { get => _enabled; set => SetSync(ref _enabled, value); }
 
         public EnvironmentProfileComponent() { }
 
         public override void OnAttach(IWorldElement worldElement)
         {
+            // No service is needed until someone samples. Attach must work even
+            // when a world is built before a GameRoot exists.
             base.OnAttach(worldElement);
-            EnvironmentService.Ensure();
         }
 
         public Vector3 WorldPosition
@@ -68,9 +74,18 @@ namespace V12.Atmosphere
             _oxygenFraction,
             _vacuumThresholdKPa);
 
-        /// <summary>The sample at this element's own position (useful for debugging).</summary>
-        public EnvironmentSample SampleHere()
-            => ToProfile().SampleAtAltitude(Vector3.Distance(WorldPosition, WorldPosition));
+        /// <summary>
+        /// The profile sample at a world point. The element position is the body
+        /// centre, so a point at the centre is clamped to sea level.
+        /// </summary>
+        public EnvironmentSample SampleAt(Vector3 worldPoint)
+        {
+            float altitude = Vector3.Distance(WorldPosition, worldPoint) - Radius;
+            return ToProfile().SampleAtAltitude(altitude);
+        }
+
+        /// <summary>The sample at the body centre (sea level).</summary>
+        public EnvironmentSample SampleHere() => ToProfile().SampleAtAltitude(0);
 
         public override void BuildInspector(IInspector inspector)
         {

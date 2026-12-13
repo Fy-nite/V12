@@ -183,7 +183,7 @@ Known presets:
 
 | Variable | Purpose |
 |---|---|
-| `V12_RELEASES` | Root containing `NovaV2\NovaV2.exe`, `Nova\Nova.exe`, etc. Defaults to `D:\releases`, then `<repo>\releases`. |
+| `V12_RELEASES` | Root containing `NovaV2\NovaV2.exe`, `Nova\Nova.exe`, etc. Defaults to `<repo>\releases`. |
 | `V12_NOVAV2_EXE` | Explicit path to the generic NovaV2 host exe. |
 | `GODOT_EXE` | Explicit path to the Godot 4.8 console exe. |
 

@@ -69,7 +69,37 @@ public static class SkeletalIk
         ReadOnlySpan<int> chain,
         Vector3 targetModelSpace,
         Vector3 poleDirectionModelSpace)
+        => SolveTwoBoneLimited(
+            boneLocals, boneParents, chain, targetModelSpace, poleDirectionModelSpace,
+            maxReach: 0f, out _);
+
+    /// <summary>
+    /// Two-bone IK with a hard reach budget.
+    ///
+    /// VR avatars need this: a tracked hand can be further away than the
+    /// avatar's arms can physically go. Rather than stretching the arm (or
+    /// leaving the hand floating off the wrist), the target is clamped to a
+    /// sphere of radius <paramref name="maxReach"/> around the chain root, the
+    /// arm solves fully extended toward it, and the leftover distance comes
+    /// back in <paramref name="overreach"/> so the caller can decide what to
+    /// draw at the true position.
+    /// </summary>
+    /// <param name="maxReach">Maximum shoulder-to-wrist distance, in model
+    /// space. Zero or negative uses the chain's own rest lengths (never longer
+    /// than the bones actually are).</param>
+    /// <param name="overreach">How far the requested target exceeded the
+    /// reached position: zero when the hand got there.</param>
+    public static void SolveTwoBoneLimited(
+        Span<Matrix4x4> boneLocals,
+        ReadOnlySpan<int> boneParents,
+        ReadOnlySpan<int> chain,
+        Vector3 targetModelSpace,
+        Vector3 poleDirectionModelSpace,
+        float maxReach,
+        out float overreach)
     {
+        overreach = 0f;
+
         if (boneLocals.Length == 0 || boneParents.Length != boneLocals.Length)
             return;
         if (!TryValidateChain(boneParents, chain))
@@ -79,9 +109,48 @@ public static class SkeletalIk
         var composed = new bool[boneLocals.Length];
         ComposeInto(boneLocals, boneParents, model, composed);
 
+        // Clamp the target into the reachable sphere before solving. A small
+        // margin keeps the elbow from locking perfectly straight (which reads as
+        // a broken rig and produces an unbendable joint afterward).
+        int root = chain[0];
+        int end = chain[^1];
+        Vector3 rootPos = model[root].Translation;
+        Vector3 requestedTarget = targetModelSpace;
+
+        float budget = maxReach > 0f ? maxReach : RestReach(model, chain);
+        if (budget > 0f)
+        {
+            float margin = budget * 0.02f;
+            float limit = MathF.Max(0.0001f, budget - margin);
+
+            Vector3 toTarget = targetModelSpace - rootPos;
+            float distance = toTarget.Length();
+            if (distance > limit)
+                targetModelSpace = rootPos + toTarget * (limit / distance);
+        }
+
         SolveTwoBoneInModel(model, boneParents, chain, targetModelSpace, poleDirectionModelSpace);
 
         WriteLocals(boneLocals, boneParents, model);
+
+        // The residual is measured against the ORIGINAL request, so callers get
+        // "how far the hand fell short" rather than solver noise.
+        overreach = MathF.Max(0f,
+            Vector3.Distance(model[end].Translation, requestedTarget));
+    }
+
+    /// <summary>Sum of the solved chain's segment lengths: how far this arm can
+    /// actually reach with its current proportions.</summary>
+    public static float RestReach(ReadOnlySpan<Matrix4x4> model, ReadOnlySpan<int> chain)
+    {
+        float total = 0f;
+        for (int i = 1; i < chain.Length; i++)
+        {
+            Vector3 a = model[chain[i - 1]].Translation;
+            Vector3 b = model[chain[i]].Translation;
+            total += Vector3.Distance(a, b);
+        }
+        return total;
     }
 
     /// <summary>
@@ -454,6 +523,28 @@ public static class SkeletalIk
         Quaternion rotation = RotationBetween(Vector3.Normalize(from), Vector3.Normalize(to));
         if (rotation != Quaternion.Identity)
             RotateSubtree(bone, pivot, rotation, parents, model);
+    }
+
+    /// <summary>
+    /// Rotates a bone and everything below it about the bone's model-space
+    /// pivot. This is the general procedural hook: gaits use it for spine lean,
+    /// shoulder swing and any other additive pose work. Call it between
+    /// composing and writing the locals.
+    /// </summary>
+    internal static void RotateBoneInModel(
+        Matrix4x4[] model,
+        ReadOnlySpan<int> boneParents,
+        int bone,
+        Quaternion rotation)
+    {
+        if (bone < 0 || bone >= model.Length)
+            return;
+
+        if (rotation == Quaternion.Identity)
+            return;
+
+        Quaternion normalized = Quaternion.Normalize(rotation);
+        RotateSubtree(bone, model[bone].Translation, normalized, boneParents, model);
     }
 
     /// <summary>

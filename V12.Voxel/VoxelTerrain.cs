@@ -19,6 +19,14 @@ public sealed class VoxelTerrain
     private readonly Dictionary<long, float> _overrides = new();
     private readonly Dictionary<VoxelChunkKey, float[]> _chunkSamples = new();
     private readonly float _maxEditDensity;
+    private Vector3 _editMin = new(float.PositiveInfinity);
+    private Vector3 _editMax = new(float.NegativeInfinity);
+
+    /// <summary>Bit per LOD level that has ever been loaded. A superset is fine:
+    /// a set bit with no cached chunk is just a lookup miss.</summary>
+    private int _cachedLevelMask;
+
+    private const int MaxCachedLevel = 30;
 
     public VoxelTerrain(VoxelPlanetSettings settings)
     {
@@ -33,6 +41,18 @@ public sealed class VoxelTerrain
 
     /// <summary>Number of voxel samples a brush has written. Diagnostics only.</summary>
     public int EditedVoxelCount => _overrides.Count;
+
+    /// <summary>True once a brush has written at least one voxel sample.</summary>
+    public bool HasEdits => _overrides.Count > 0;
+
+    /// <summary>
+    /// Planet-local bounds of every edited sample. Selection uses it to keep
+    /// chunks that contain a hole below the crust band, and the raycast uses it
+    /// to decide whether the interior can be skipped.
+    /// </summary>
+    public Vector3 EditMin => _editMin;
+
+    public Vector3 EditMax => _editMax;
 
     public Vector3 SampleColor(Vector3 planetLocal)
     {
@@ -121,36 +141,75 @@ public sealed class VoxelTerrain
 
     // ── Meshing ─────────────────────────────────────────────────────────────
 
-    /// <summary>Meshes one chunk into chunk-local metre coordinates.</summary>
-    public VoxelMeshData BuildChunkMesh(VoxelChunkKey key) =>
-        VoxelSurfaceNets.Build(this, key, GetChunkSamples(key));
+    /// <summary>
+    /// Meshes one chunk into chunk-local metre coordinates. <paramref name="skirt"/>
+    /// hangs a short apron from the chunk's open edges, which hides the gap where
+    /// a chunk meets a coarser LOD neighbour.
+    /// </summary>
+    public VoxelMeshData BuildChunkMesh(VoxelChunkKey key, bool skirt = false) =>
+        VoxelSurfaceNets.Build(this, key, GetChunkSamples(key), skirt);
 
     /// <summary>
     /// Cached (n + 2)^3 density grid for one chunk. Caching is what keeps a
     /// brush pass cheap: after the first mesh, an edit only rewrites the few
     /// samples the brush touched instead of re-running noise for the whole box.
+    ///
+    /// A level-L chunk samples every 2^L-th base voxel, so the grid is the same
+    /// size at every LOD and a coarse chunk simply covers more ground.
     /// </summary>
     public float[] GetChunkSamples(VoxelChunkKey key)
     {
         int n = Settings.ChunkCells;
         int stride = n + 2;
+        int levelStride = key.Stride;
+        float spacing = Settings.VoxelSize * levelStride;
 
         if (_chunkSamples.TryGetValue(key, out float[]? cached))
             return cached;
 
         var samples = new float[stride * stride * stride];
-        int baseX = key.X * n;
-        int baseY = key.Y * n;
-        int baseZ = key.Z * n;
+        int baseX = key.BaseVoxelX(Settings);
+        int baseY = key.BaseVoxelY(Settings);
+        int baseZ = key.BaseVoxelZ(Settings);
 
         for (int z = 0; z < stride; z++)
         for (int y = 0; y < stride; y++)
         for (int x = 0; x < stride; x++)
             samples[x + y * stride + z * stride * stride] =
-                SampleVoxel(baseX + x, baseY + y, baseZ + z);
+                SampleVoxelAt(baseX + x * levelStride,
+                              baseY + y * levelStride,
+                              baseZ + z * levelStride,
+                              spacing);
 
         _chunkSamples[key] = samples;
+        if (key.Level <= MaxCachedLevel)
+            _cachedLevelMask |= 1 << key.Level;
+
         return samples;
+    }
+
+    /// <summary>
+    /// Drops the cached density grid for a chunk that is no longer loaded.
+    /// Streaming owns the lifetime: an unloaded chunk costs nothing until it
+    /// streams back in.
+    /// </summary>
+    public void ReleaseChunk(VoxelChunkKey key) => _chunkSamples.Remove(key);
+
+    /// <summary>Number of cached chunk grids. Diagnostics only.</summary>
+    public int CachedChunkCount => _chunkSamples.Count;
+
+    /// <summary>
+    /// Exact density at a base-lattice sample, including edits. The optional
+    /// <paramref name="sampleSpacing"/> lets a coarse chunk band-limit the base
+    /// noise to the lattice it can represent.
+    /// </summary>
+    private float SampleVoxelAt(int x, int y, int z, float sampleSpacing)
+    {
+        long key = VoxelKeyPacker.Pack(x, y, z);
+        if (_overrides.TryGetValue(key, out float edited))
+            return edited;
+
+        return _field.SampleBase(new Vector3(x, y, z) * Settings.VoxelSize, sampleSpacing);
     }
 
     /// <summary>
@@ -212,12 +271,14 @@ public sealed class VoxelTerrain
     }
 
     /// <summary>
-    /// Chunks whose box can contain the noisy crust. This is the startup set;
-    /// deeper chunks are created on demand when a brush reaches them.
+    /// Chunks whose box can contain the noisy crust at one LOD level. This is a
+    /// brute-force box scan over the whole planet, kept for tests and tools; the
+    /// component streams from <see cref="VoxelLodSelection"/> instead so planet
+    /// size does not decide startup cost.
     /// </summary>
-    public IEnumerable<VoxelChunkKey> EnumerateSurfaceChunks()
+    public IEnumerable<VoxelChunkKey> EnumerateSurfaceChunks(int level = 0)
     {
-        float chunkSize = Settings.ChunkSize;
+        float chunkSize = Settings.ChunkSizeFor(level);
         float inner = Settings.MinCrustRadius - Settings.VoxelSize;
         float outer = Settings.MaxRadius + Settings.VoxelSize;
 
@@ -239,7 +300,7 @@ public sealed class VoxelTerrain
             if (farthest < inner || nearest > outer)
                 continue;
 
-            yield return new VoxelChunkKey(x, y, z);
+            yield return new VoxelChunkKey(x, y, z, level);
         }
     }
 
@@ -249,6 +310,12 @@ public sealed class VoxelTerrain
     /// Marches the density field along a planet-local ray and returns the first
     /// solid crossing. Steps at 0.4 voxels, then bisects eight times, so the hit
     /// point is accurate enough to place a brush flush with the surface.
+    ///
+    /// The base surface only exists inside a thin shell around
+    /// <see cref="VoxelPlanetSettings.Radius"/>, so the solid core is skipped in
+    /// one step. Without edits a through-planet ray is a few dozen samples
+    /// instead of thousands; edits inside the ray's edit bounds fall back to the
+    /// full march so carved caves still collide and pick.
     /// </summary>
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out VoxelHit hit)
     {
@@ -260,21 +327,59 @@ public sealed class VoxelTerrain
 
         direction /= length;
 
-        float bound = Settings.MaxRadius + Settings.VoxelSize * 2f;
-        if (!RaySphere(origin, direction, bound, out float enter, out float exit))
+        float voxel = Settings.VoxelSize;
+        float outer = Settings.MaxRadius + voxel * 2f;
+        float inner = Settings.MinCrustRadius - voxel * 2f;
+
+        if (!RaySphere(origin, direction, outer, out float enter, out float exit))
+            return false;
+
+        float start = MathF.Max(0f, enter);
+        float end = MathF.Min(exit, maxDistance > 0f ? maxDistance : exit);
+        if (start >= end)
+            return false;
+
+        float coreEnter = 0f;
+        float coreExit = 0f;
+        bool skipCore = inner > 0f
+            && (!HasEdits || !RayHitsEditBounds(origin, direction, start, end))
+            && RaySphere(origin, direction, inner, out coreEnter, out coreExit)
+            && coreExit > start
+            && coreEnter < end;
+
+        if (skipCore)
+        {
+            // Near shell, then the far shell past the skipped core.
+            float nearEnd = MathF.Min(coreEnter, end);
+            if (nearEnd > start && March(origin, direction, start, nearEnd, out hit))
+                return true;
+
+            float farStart = MathF.Max(coreExit, start);
+            return farStart < end && March(origin, direction, farStart, end, out hit);
+        }
+
+        return March(origin, direction, start, end, out hit);
+    }
+
+    /// <summary>Marches one ray segment and bisects the first solid crossing.</summary>
+    private bool March(Vector3 origin, Vector3 direction, float start, float end, out VoxelHit hit)
+    {
+        hit = default;
+        if (start >= end)
             return false;
 
         float step = Settings.VoxelSize * 0.4f;
-        float t = MathF.Max(0f, enter);
-        float end = MathF.Min(exit, maxDistance > 0f ? maxDistance : exit);
+        float t = start;
 
         // A ray that starts inside solid (a camera in a cave wall) skips out to
         // the first air before it starts looking for the next surface.
-        bool startedSolid = SampleDensity(origin + direction * t) <= 0f;
-        if (startedSolid)
+        if (SampleDensity(origin + direction * t) <= 0f)
         {
             while (t < end && SampleDensity(origin + direction * t) <= 0f)
                 t += step;
+
+            if (t >= end)
+                return false;
         }
 
         float previous = t;
@@ -309,6 +414,42 @@ public sealed class VoxelTerrain
         }
 
         return false;
+    }
+
+    /// <summary>Slab test against the edited-sample bounds.</summary>
+    private bool RayHitsEditBounds(Vector3 origin, Vector3 direction, float start, float end)
+    {
+        float margin = Settings.VoxelSize;
+        float enter = start;
+        float exit = end;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = axis == 0 ? origin.X : axis == 1 ? origin.Y : origin.Z;
+            float d = axis == 0 ? direction.X : axis == 1 ? direction.Y : direction.Z;
+            float min = (axis == 0 ? _editMin.X : axis == 1 ? _editMin.Y : _editMin.Z) - margin;
+            float max = (axis == 0 ? _editMax.X : axis == 1 ? _editMax.Y : _editMax.Z) + margin;
+
+            if (MathF.Abs(d) < 1e-8f)
+            {
+                if (o < min || o > max)
+                    return false;
+                continue;
+            }
+
+            float inv = 1f / d;
+            float t0 = (min - o) * inv;
+            float t1 = (max - o) * inv;
+            if (t0 > t1)
+                (t0, t1) = (t1, t0);
+
+            enter = MathF.Max(enter, t0);
+            exit = MathF.Min(exit, t1);
+            if (enter > exit)
+                return false;
+        }
+
+        return true;
     }
 
     // ── Brushes ─────────────────────────────────────────────────────────────
@@ -398,7 +539,17 @@ public sealed class VoxelTerrain
         }
 
         if (edits.Count > 0)
+        {
+            // Conservative planet-local bounds of every edited sample. The LOD
+            // selector keeps chunks that overlap them and the raycast uses them
+            // to decide whether the solid core can still be skipped.
+            Vector3 brushMin = brush.Center - new Vector3(radius + h);
+            Vector3 brushMax = brush.Center + new Vector3(radius + h);
+            _editMin = Vector3.Min(_editMin, brushMin);
+            _editMax = Vector3.Max(_editMax, brushMax);
+
             UpdateCachedSamples(edits);
+        }
 
         int n = Settings.ChunkCells;
 
@@ -461,28 +612,44 @@ public sealed class VoxelTerrain
 
         foreach (var (x, y, z, value) in edits)
         {
-            int minCx = CeilDiv(x - span, n);
-            int maxCx = FloorDiv(x, n);
-            int minCy = CeilDiv(y - span, n);
-            int maxCy = FloorDiv(y, n);
-            int minCz = CeilDiv(z - span, n);
-            int maxCz = FloorDiv(z, n);
-
-            for (int cz = minCz; cz <= maxCz; cz++)
-            for (int cy = minCy; cy <= maxCy; cy++)
-            for (int cx = minCx; cx <= maxCx; cx++)
+            for (int level = 0; level <= MaxCachedLevel; level++)
             {
-                var key = new VoxelChunkKey(cx, cy, cz);
-                if (!_chunkSamples.TryGetValue(key, out float[]? samples))
+                if ((_cachedLevelMask & (1 << level)) == 0)
                     continue;
 
-                int lx = x - cx * n;
-                int ly = y - cy * n;
-                int lz = z - cz * n;
-                if ((uint)lx > (uint)span || (uint)ly > (uint)span || (uint)lz > (uint)span)
+                int s = 1 << level;
+
+                // A level-L chunk only stores samples on the level-L lattice.
+                // Voxels between those lattice points do not belong to it, and
+                // trying to write them would corrupt the grid.
+                if ((x & (s - 1)) != 0 || (y & (s - 1)) != 0 || (z & (s - 1)) != 0)
                     continue;
 
-                samples[lx + ly * stride + lz * stride * stride] = value;
+                int width = n << level;
+
+                int minCx = CeilDiv(x - span * s, width);
+                int maxCx = FloorDiv(x, width);
+                int minCy = CeilDiv(y - span * s, width);
+                int maxCy = FloorDiv(y, width);
+                int minCz = CeilDiv(z - span * s, width);
+                int maxCz = FloorDiv(z, width);
+
+                for (int cz = minCz; cz <= maxCz; cz++)
+                for (int cy = minCy; cy <= maxCy; cy++)
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    var key = new VoxelChunkKey(cx, cy, cz, level);
+                    if (!_chunkSamples.TryGetValue(key, out float[]? samples))
+                        continue;
+
+                    int lx = (x - cx * width) / s;
+                    int ly = (y - cy * width) / s;
+                    int lz = (z - cz * width) / s;
+                    if ((uint)lx > (uint)span || (uint)ly > (uint)span || (uint)lz > (uint)span)
+                        continue;
+
+                    samples[lx + ly * stride + lz * stride * stride] = value;
+                }
             }
         }
     }

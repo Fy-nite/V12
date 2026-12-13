@@ -251,7 +251,7 @@ A metapackage is available when the project wants everything:
 
 `Finite.V12.All` is dependency-only (no assembly) and covers `Finite.V12`,
 `.Basic`, `.Physics`, `.Gravity`, `.Rendering`, `.Audio`, `.Audio.OwnAudio`,
-`.Paper`, `.Editor`, `.Pak`, `.Skeletal` and `.Voxel`. `V12.Bindings` stays
+`.Paper`, `.Editor`, `.Pak`, `.Skeletal` and `.Voxel`. `Finite.V12.Bindings` stays
 separate because it brings Roslyn; `Finite.V12.Pak` depends on it, so hosts
 that load Contract component assemblies get it transitively.
 
@@ -386,32 +386,32 @@ deletes the cache.
 
 ```powershell
 # one-time: scaffold (cs by default; vb, fs and gs also supported)
-vcsdk new net --name MyGame -o D:\git\MyGame
-vcsdk new net --name MyGame --language vb -o D:\git\MyGame
+vcsdk new net --name MyGame -o <path-to-MyGame>
+vcsdk new net --name MyGame --language vb -o <path-to-MyGame>
 
 # build the project and pack bin/MyGame.v12pak, copying the renderer beside it
-vcsdk pack D:\git\MyGame
+vcsdk pack <path-to-MyGame>
 
 # equivalent for a project directory
-vcsdk build D:\git\MyGame
+vcsdk build <path-to-MyGame>
 
 # watch project sources/content and repack on change
-vcsdk serve D:\git\MyGame
+vcsdk serve <path-to-MyGame>
 
 # watch, then push each build to a connected headset and relaunch it
-vcsdk serve D:\git\MyGame --reload --package com.finite.mygame
+vcsdk serve <path-to-MyGame> --reload --package com.finite.mygame
 
 # fail when the pak's engine version differs from the renderer's
-vcsdk pack D:\git\MyGame --strict
+vcsdk pack <path-to-MyGame> --strict
 
 # build for several platforms in one pass
-vcsdk pack D:\git\MyGame --runtime win-x64,linux-x64,osx-arm64 -o dist
+vcsdk pack <path-to-MyGame> --runtime win-x64,linux-x64,osx-arm64 -o dist
 
 # one pak that runs everywhere (all platforms' natives inside it)
-vcsdk pack D:\git\MyGame --runtime any
+vcsdk pack <path-to-MyGame> --runtime any
 
 # split into parts of at most 2 GiB (writes game.json listing them)
-vcsdk pack D:\git\MyGame --split 2g
+vcsdk pack <path-to-MyGame> --split 2g
 ```
 
 The default target RID is the host RID, and the matching renderer build is

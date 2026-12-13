@@ -75,12 +75,12 @@ public sealed class ComponentExclusivityTests
     }
 
     [Fact]
-    public void WorldMLRejectsTheLegacyMotorBesideTheRig()
+    public void WorldMLRejectsTheLegacyLocomotionBesideTheRig()
     {
         var xml = """
             <World name="Scene">
               <Element name="Player">
-                <Component type="PlayerMotorComponent" />
+                <Component type="LocomotionComponent" />
                 <Component type="PlayerRigComponent" Walk="True" />
               </Element>
             </World>
@@ -106,10 +106,10 @@ public sealed class ComponentExclusivityTests
     public void TheRegistryExposesTheGroupForTheAddMenu()
     {
         var rig = new PlayerRigComponent();
-        var motor = new PlayerMotorComponent();
+        var locomotion = new LocomotionComponent();
 
         Assert.Equal("PlayerMotion", ComponentRules.ExclusiveGroupOf(rig));
-        Assert.Equal("PlayerMotion", ComponentRules.ExclusiveGroupOf(motor));
+        Assert.Equal("PlayerMotion", ComponentRules.ExclusiveGroupOf(locomotion));
         Assert.Null(ComponentRules.ExclusiveGroupOf(new NoGroup()));
     }
 }

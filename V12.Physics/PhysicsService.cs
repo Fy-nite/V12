@@ -406,7 +406,7 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
         if (desc.Type == PhysicsBodyType.Static)
             return CreateStaticBody(desc);
 
-        var shapeIndex = BepuShapeFactory.Create(Simulation, _bufferPool, desc.Shape, desc.Size, desc.Mesh);
+        var shapeIndex = BepuShapeFactory.Create(Simulation, _bufferPool, desc.Shape, desc.Size, desc.Mesh, desc.MeshScale);
 
         bool isCharacter = desc.Type == PhysicsBodyType.Character;
         bool isDynamic = desc.Type is PhysicsBodyType.Dynamic or PhysicsBodyType.Character;
@@ -462,7 +462,7 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
 
     private IPhysicsBody CreateStaticBody(in PhysicsBodyDesc desc)
     {
-        var shapeIndex = BepuShapeFactory.Create(Simulation!, _bufferPool!, desc.Shape, desc.Size, desc.Mesh);
+        var shapeIndex = BepuShapeFactory.Create(Simulation!, _bufferPool!, desc.Shape, desc.Size, desc.Mesh, desc.MeshScale);
         var handle = Simulation!.Statics.Add(
             new StaticDescription(desc.Position, desc.Rotation, shapeIndex));
         long id = _nextBodyId++;

@@ -1,6 +1,7 @@
 using Godot;
 using V12.Basic.Components;
 using V12.Core;
+using V12.Core.Core.Interfaces;
 using V12.Core.Diagnostics;
 using V12.Core.Input;
 
@@ -22,9 +23,38 @@ public sealed class NovaV2InputHandler
     public static bool DebugGamepad { get; set; }
     private Vector2 _accumulatedMouseLook;
     private bool _f10WasPressed;
+    private PlayerComponent? _mousePlayer;
+    private World? _mousePlayerWorld;
+    private IWorldElement? _mousePlayerRoot;
 
     public bool MouseCaptured { get; set; }
     public bool DebugMode { get; set; }
+
+    /// <summary>
+    /// Resolves the player that owns desktop mouse look. <see cref="GameRoot.Player"/>
+    /// only covers the persistent shell world, so a packed game whose player sits
+    /// in a normal loaded world would never receive mouse deltas. Prefer the
+    /// persistent player, then the selected world, and cache until either the
+    /// selection or the player changes.
+    /// </summary>
+    private PlayerComponent? ResolveMousePlayer(GameRoot root)
+    {
+        var persistent = root.Player;
+        var world = root.SelectedWorld;
+
+        if (_mousePlayer is not null && _mousePlayer.Owner is not null &&
+            ReferenceEquals(_mousePlayerRoot, persistent) && ReferenceEquals(_mousePlayerWorld, world))
+        {
+            return _mousePlayer;
+        }
+
+        _mousePlayerRoot = persistent;
+        _mousePlayerWorld = world;
+        _mousePlayer = persistent?.GetComponent<PlayerComponent>()
+            ?? world?.FindElementWithComponentRecursive<PlayerComponent>()?.GetComponent<PlayerComponent>()
+            ?? root.FindComponent<PlayerComponent>();
+        return _mousePlayer;
+    }
 
     /// <summary>Godot key codes mapped to engine keys. Modifier keys are
     /// resolved separately because left and right share one code.</summary>
@@ -92,13 +122,7 @@ public sealed class NovaV2InputHandler
 
         if (!xrAvailable && MouseCaptured && _accumulatedMouseLook != Vector2.Zero)
         {
-            var player = root.Player;
-            if (player is not null)
-            {
-                var pc = player.GetComponent<PlayerComponent>();
-                if (pc is not null)
-                    pc.AddMouseDelta(_accumulatedMouseLook.X, _accumulatedMouseLook.Y);
-            }
+            ResolveMousePlayer(root)?.AddMouseDelta(_accumulatedMouseLook.X, _accumulatedMouseLook.Y);
 
             inputService.SendEvent(new V12.Core.Input.InputEvent
             {

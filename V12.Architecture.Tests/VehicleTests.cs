@@ -229,6 +229,41 @@ public sealed class VehicleTests
     }
 
     [Fact]
+    public void SeatController_EntersAndLeavesTheNearestSeat()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("SeatControllerWorld");
+        root.Initialize();
+        root.SelectWorld(world);
+
+        var car = world.SpawnVehicle(VehiclePreset.Sedan, Vector3.Zero);
+
+        var player = new Element("PlayerBody");
+        player.LocalTransform = new TRS(car.Seat.SeatPosition + new Vector3(0f, 0f, 1.5f));
+        world.AddElement(player);
+
+        var rig = new PlayerRigComponent { Walk = true };
+        player.AddComponent(rig);
+
+        var controller = new VehicleSeatController { Reach = 6f };
+        player.AddComponent(controller);
+
+        Assert.True(controller.TryEnterNearest());
+        Assert.Same(car.Seat, controller.Current);
+        Assert.True(controller.IsSeated);
+        Assert.True(car.Seat.IsOccupied);
+        Assert.True(car.Vehicle.HasDriver);
+        Assert.Same(car.Vehicle, controller.CurrentVehicle);
+
+        controller.ExitCurrent();
+
+        Assert.False(controller.IsSeated);
+        Assert.Null(controller.Current);
+        Assert.Null(controller.CurrentVehicle);
+        Assert.False(car.Seat.IsOccupied);
+    }
+
+    [Fact]
     public void BuilderCreatesFourWheelsAndADriverSeat()
     {
         var root = new GameRoot();

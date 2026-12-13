@@ -22,7 +22,7 @@ namespace HelloMultiplayer;
 /// <see cref="HelloAvatarSyncComponent"/>. The engine's element replication does
 /// the rest.
 ///
-///   --host / --join &lt;address&gt; / --port 7777
+///   --host / --join &lt;address&gt;[:port] / --port 7777
 ///   V12_MP_MODE / V12_MP_HOST / V12_MP_PORT still work.
 /// </summary>
 public sealed class HelloMultiplayerBootstrap : ComponentBase
@@ -33,7 +33,7 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
     private readonly Dictionary<long, IWorldElement> _avatars = new();
     private readonly ConcurrentQueue<long> _joined = new();
     private readonly ConcurrentQueue<long> _left = new();
-    private PlayerWelcome? _pendingWelcome;
+    private PlayerWelcome? _welcome;
     private int _welcomeRetries;
     private IWorldElement? _ownAvatar;
     private bool _started;
@@ -41,6 +41,7 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
     private bool _rigGrantedLogged;
     private bool _rigWarningLogged;
     private float _debugTimer;
+    private float _reconcileTimer;
     private static readonly bool DebugLog =
         Environment.GetEnvironmentVariable("V12_MP_DEBUG") == "1";
 
@@ -97,6 +98,7 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
         ProcessClientEvents();
         TryResolveWelcome();
         EnsureLocalRigAuthority();
+        ReconcileAvatars(deltaTime);
 
         if (DebugLog)
         {
@@ -114,9 +116,6 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
             }
         }
 
-        if (_isClient && _ownAvatar is not null)
-            HideVisuals(_ownAvatar);
-
         if (_started) return;
 
         var world = root.SelectedWorld;
@@ -125,13 +124,18 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
         var session = root.FindWorldSession(world);
         if (session == null) return;
 
-        var (mode, host, port) = ReadNetworkOptions(root);
+        var network = ReadNetworkOptions(root);
+        string mode = network.Mode;
+        string host = network.Host;
+        int port = network.Port;
         root.Window?.SetTitle($"Hello Multiplayer - {mode.ToUpperInvariant()}");
         GameRoot.Log.Information(
             "[HelloMultiplayer] World '{World}', mode '{Mode}', port {Port}.",
             world.WorldName, mode, port);
+        if (network.IsClient)
+            GameRoot.Log.Information("[HelloMultiplayer] Join target {Host}:{Port}", host, port);
 
-        if (mode is "off" or "none" or "solo")
+        if (network.IsOff)
         {
             _started = true;
             GameRoot.Log.Information("[HelloMultiplayer] Running solo");
@@ -145,7 +149,7 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
             {
                 session.Authority = WorldAuthority.Hosted;
                 session.HiddenPolicy = HiddenWorldPolicy.Simulate;
-                _link = NetworkWorldLink.Host(session, port);
+                _link = NetworkWorldLink.Host(session, network.BindAddress, port);
                 _link.ClientJoined += OnClientJoined;
                 _link.ClientLeft += OnClientLeft;
                 session.LocalPlayerId = _link.HostPlayerId;
@@ -154,7 +158,7 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
                 var hostAvatar = SpawnAvatar(_link.HostPlayerId);
                 _sync?.SetAvatar(hostAvatar);
 
-                GameRoot.Log.Information("[HelloMultiplayer] Hosting on udp/{Port}", port);
+                GameRoot.Log.Information("[HelloMultiplayer] Hosting on udp/{Bind}:{Port}", network.BindAddress, port);
                 LogVoiceHelp();
             }
             else if (mode == "client")
@@ -184,56 +188,15 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
         }
     }
 
-    private static (string Mode, string Host, int Port) ReadNetworkOptions(GameRoot root)
+    private static MultiplayerLaunchOptions ReadNetworkOptions(GameRoot root)
     {
         var args = root.LaunchArguments;
-
-        string? hostValue = args.Get("host");
-        string mode;
-        string host;
-
-        if (hostValue is not null && !string.Equals(hostValue, "true", StringComparison.OrdinalIgnoreCase))
-        {
-            // "--host 10.0.0.5" reads naturally as "join 10.0.0.5".
-            mode = "client";
-            host = hostValue;
-        }
-        else if (args.GetBool("host"))
-        {
-            mode = "host";
-            host = "0.0.0.0";
-        }
-        else if (args.TryGet("join", out string join))
-        {
-            mode = "client";
-            host = join;
-        }
-        else if (args.TryGet("server", out string server))
-        {
-            mode = "client";
-            host = server;
-        }
-        else if (args.GetBool("solo") || args.GetBool("off"))
-        {
-            mode = "solo";
-            host = "127.0.0.1";
-        }
-        else
-        {
-            mode = (args.Get("mode")
-                ?? Environment.GetEnvironmentVariable("V12_MP_MODE")
-                ?? "host").Trim().ToLowerInvariant();
-            host = Environment.GetEnvironmentVariable("V12_MP_HOST") ?? "127.0.0.1";
-        }
-
-        int port = args.Has("port")
-            ? args.GetInt("port", 7777)
-            : ReadInt("V12_MP_PORT", 7777);
+        var options = MultiplayerLaunchOptions.Parse(args);
 
         if (!string.IsNullOrWhiteSpace(args.ToString()))
             GameRoot.Log.Information("[HelloMultiplayer] args: {Args}", args.ToString());
 
-        return (mode, host, port);
+        return options;
     }
 
     private static void LogVoiceHelp()
@@ -246,6 +209,39 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
     private void OnClientJoined(long playerId) => _joined.Enqueue(playerId);
 
     private void OnClientLeft(long playerId) => _left.Enqueue(playerId);
+
+    /// <summary>
+    /// Host safety net: a body is only kept for a player the transport still
+    /// considers connected. A missed ClientLeft would otherwise leave a ghost
+    /// avatar in every later snapshot, and rejoining would add another.
+    /// </summary>
+    private void ReconcileAvatars(float deltaTime)
+    {
+        if (_link is not { IsHost: true } || _avatars.Count == 0) return;
+
+        _reconcileTimer += deltaTime;
+        if (_reconcileTimer < 1f) return;
+        _reconcileTimer = 0f;
+
+        var connected = new HashSet<long>(_link.ConnectedPlayers);
+        foreach (var pair in _avatars.ToArray())
+        {
+            if (pair.Key == _link.HostPlayerId || connected.Contains(pair.Key))
+                continue;
+            if (!_avatars.Remove(pair.Key))
+                continue;
+
+            var avatar = pair.Value;
+            if (avatar.Parent != null)
+                avatar.Parent.RemoveChild(avatar);
+            else
+                GameRoot.Instance?.SelectedWorld?.RemoveElement(avatar);
+
+            GameRoot.Log.Warning(
+                "[HelloMultiplayer] Removed orphan avatar {AvatarId} for player {PlayerId} (not connected)",
+                avatar.Id, pair.Key);
+        }
+    }
 
     private void ProcessClientEvents()
     {
@@ -279,6 +275,10 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
                 avatar.Parent.RemoveChild(avatar);
             else
                 GameRoot.Instance?.SelectedWorld?.RemoveElement(avatar);
+
+            GameRoot.Log.Information(
+                "[HelloMultiplayer] Removed avatar {AvatarId} for player {PlayerId}",
+                avatar.Id, playerId);
         }
     }
 
@@ -290,18 +290,26 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
         if (welcome == null) return;
 
         // The avatar delta and the welcome can arrive in the same frame; defer
-        // resolution until the element exists on the game thread.
-        _pendingWelcome = welcome;
+        // resolution until the element exists on the game thread. Keep the
+        // welcome after it resolves: a snapshot replaces the element object, so
+        // the local references have to be re-bound to the new copy.
+        _welcome = welcome;
         TryResolveWelcome();
     }
 
     private void TryResolveWelcome()
     {
-        if (_pendingWelcome is not { } welcome) return;
+        if (_welcome is not { } welcome) return;
 
         var root = GameRoot.Instance;
         var world = root?.SelectedWorld;
         if (root == null || world == null) return;
+
+        // Already bound to the live element: nothing to do. After a snapshot
+        // replacement the old reference is still non-null but no longer indexed,
+        // so ContainsElement is the check that matters.
+        bool hadAvatar = _ownAvatar is not null;
+        if (hadAvatar && world.ContainsElement(_ownAvatar)) return;
 
         var avatar = welcome.AvatarUid != Guid.Empty
             ? root.FindElementByUid(world, welcome.AvatarUid)
@@ -325,18 +333,28 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
 
         _welcomeRetries = 0;
 
-        HideVisuals(avatar);
         _ownAvatar = avatar;
 
         if (root.FindWorldSession(world) is { } session)
             session.LocalPlayerId = welcome.PlayerId;
 
-        _sync?.SetAvatar(avatar);
-        _pendingWelcome = null;
-        GameRoot.Log.Information(
-            "[HelloMultiplayer] Assigned avatar {AvatarId} uid={Uid} for player {PlayerId} at ({X:F1},{Z:F1}).",
-            welcome.AvatarId, welcome.AvatarUid, welcome.PlayerId,
-            avatar.LocalTransform.Position.X, avatar.LocalTransform.Position.Z);
+        // Teleport only when this is the first bind. A snapshot rebind must keep
+        // the rig where the player is standing; re-teleporting would yank them
+        // back to spawn every time another peer joins.
+        _sync?.SetAvatar(avatar, teleport: !hadAvatar);
+        if (hadAvatar)
+        {
+            GameRoot.Log.Information(
+                "[HelloMultiplayer] Rebound avatar {AvatarId} uid={Uid} for player {PlayerId} after a snapshot.",
+                welcome.AvatarId, welcome.AvatarUid, welcome.PlayerId);
+        }
+        else
+        {
+            GameRoot.Log.Information(
+                "[HelloMultiplayer] Assigned avatar {AvatarId} uid={Uid} for player {PlayerId} at ({X:F1},{Z:F1}).",
+                welcome.AvatarId, welcome.AvatarUid, welcome.PlayerId,
+                avatar.LocalTransform.Position.X, avatar.LocalTransform.Position.Z);
+        }
 
         // The welcome is what tells the client who it is; make the local rig its
         // simulating user now, before the next fixed step.
@@ -420,6 +438,14 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
             MinDistance = 1.5f,
             MaxDistance = 30f,
         });
+        // The owning peer hides its own head so the first-person camera is not
+        // inside it, and drops the replicated hands while tracked XR hands are
+        // drawn. Other peers still see the whole avatar.
+        element.AddComponent(new LocalViewOverrideComponent
+        {
+            Targets = "Head",
+            XrTargets = "LeftHand;RightHand",
+        });
 
         var rig = new Element("XRRig");
         // Child poses are relative to the avatar root, which sits at the body
@@ -488,27 +514,6 @@ public sealed class HelloMultiplayerBootstrap : ComponentBase
         dot.AddComponent(new HelloVoiceIndicatorComponent());
         return dot;
     }
-
-    /// <summary>
-    /// The client's own body is visible only to the other peers. `Active` is local
-    /// presentation state; the mesh removal is a fallback for a renderer that
-    /// predates the inactive-subtree check. Re-applied every tick because the
-    /// host's component snapshot can restore the meshes.
-    /// </summary>
-    private static void HideVisuals(IWorldElement element)
-    {
-        element.Active = false;
-
-        foreach (var component in element.Components.ToArray())
-            if (component is MeshRendererComponent or MeshComponent)
-                element.RemoveComponent(component);
-
-        foreach (var child in element.Children.ToArray())
-            HideVisuals(child);
-    }
-
-    private static int ReadInt(string name, int fallback)
-        => int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : fallback;
 
     private sealed class BootstrapPump : IGameService
     {

@@ -151,4 +151,50 @@ public sealed class PaperWorldCanvasTests
 
         Assert.Equal(1, clicks);
     }
+
+    [Fact]
+    public void ExtrudedButton_DrawsWall_SinksOnPress_AndStillClicks()
+    {
+        var (root, paper) = CreateHost();
+        var world = CreateWorld(root);
+
+        int clicks = 0;
+        var canvas = new Element("Panel");
+        canvas.AddComponent(new CanvasComponent { ScreenSpace = false, Width = 400, Height = 225 });
+        var button = new Element("Press");
+        button.AddComponent(new ButtonComponent("Press", () => clicks++)
+        {
+            ExtrusionDepth = 5f,
+        });
+        button.AddComponent(new LayoutElementComponent { PreferredWidth = 200, PreferredHeight = 60 });
+        canvas.AddChild(button);
+        world.AddElement(canvas);
+
+        root.Initialize();
+        root.MarkRenderDirty();
+        root.V12Tick(0f);
+
+        var surface = paper.WorldCanvases!.Surfaces[canvas.Id];
+        float MaxY() => surface.LastFrame!.Meshes
+            .SelectMany(m => m.Positions).Select(p => p.Y).DefaultIfEmpty(0f).Max();
+        float SumY() => surface.LastFrame!.Meshes
+            .SelectMany(m => m.Positions).Sum(p => p.Y);
+
+        // The 60px-tall face has a wall below it: geometry reaches past y=60.
+        Assert.True(MaxY() > 62f, $"expected shadowblip wall below the face, maxY={MaxY()}");
+
+        float restSum = SumY();
+        surface.FeedPointer(100f, 30f, true);
+        for (int i = 0; i < 30; i++) paper.step();
+        float pressedSum = SumY();
+        Assert.True(pressedSum > restSum + 1f,
+            $"face should sink while held (rest={restSum}, pressed={pressedSum})");
+
+        surface.FeedPointer(100f, 30f, false);
+        for (int i = 0; i < 30; i++) paper.step();
+
+        // The whole point: an extruded button still clicks like a flat one.
+        Assert.Equal(1, clicks);
+        Assert.True(SumY() < pressedSum, "face should rise back after release");
+    }
 }

@@ -12,14 +12,44 @@ sends the resulting floor pose, so the host places that player's body under
 their headset. Every peer sees the other avatars, while the local camera follows
 its own assigned avatar.
 
-The same pak runs as a host, a client, or a local solo sandbox. Mode is read
-from environment variables, so there are no separate builds:
+The same pak runs as a host, a client, or a local solo sandbox. Role and target
+come from launch arguments, so there are no separate builds:
+
+```powershell
+# host on every interface
+.\bin\MultiplayerDemo.exe --host --port 7777
+
+# host on one address only
+.\bin\MultiplayerDemo.exe --host 192.168.0.107
+.\bin\MultiplayerDemo.exe --host 192.168.0.107:7788
+
+# client, no environment variables needed
+.\bin\MultiplayerDemo.exe --join 192.168.0.107
+.\bin\MultiplayerDemo.exe --join 192.168.0.107:7777
+```
+
+The environment variables still work as fallbacks:
 
 | Variable | Values | Default |
 |---|---|---|
 | `V12_MP_MODE` | `host`, `client`, `off` | `host` |
-| `V12_MP_HOST` | host name or IP for a client | `127.0.0.1` |
+| `V12_MP_HOST` | host name, IP, or `host:port` (client target) | `127.0.0.1` |
+| `V12_MP_BIND` | host listen address or `host:port` | `0.0.0.0` |
 | `V12_MP_PORT` | UDP port | `7777` |
+
+| Argument | Meaning |
+|---|---|
+| `--host` | Host on all interfaces (`0.0.0.0`) |
+| `--host 192.168.0.107` | Host listening only on that address |
+| `--host 192.168.0.107:7788` | Host on that address and port |
+| `--bind 192.168.0.107` | Same bind, spelled out |
+| `--join 10.0.0.5` | Join a host on `7777` (aliases: `--server`, `--HostAddress`) |
+| `--join 10.0.0.5:7788` | Join a host on a specific port (IPv6: `[::1]:7788`) |
+| `--mode client --host 10.0.0.5` | Old join shorthand, only with `--mode client` |
+| `--mode host\|client\|solo` | Explicit mode |
+| `--port 7777` | UDP port, default `7777` |
+
+A port written into the address wins over `--port`.
 
 ## Controls
 
@@ -34,8 +64,8 @@ from environment variables, so there are no separate builds:
 - The headset owns the view.
 - Left stick moves the rig, relative to where the headset is looking.
 - Right stick turns the rig smoothly around the headset.
-- Tracked hands render on the rig. On the host, the replicated avatar supplies
-  the hands and the local hand meshes are hidden so they do not double up.
+- Tracked hands come from every peer's local rig. The owning client hides the
+  replicated avatar's hands while XR is active, so they do not double up.
 - The replicated body sits on the floor under the headset, so walking around
   the play space moves the avatar with you.
 
@@ -59,23 +89,22 @@ The pak contains `paks/MultiplayerDemo.dll` and `Scenes/Main.worldml`.
 Start the host:
 
 ```powershell
-$env:V12_MP_MODE="host"
-$env:V12_MP_PORT="7777"
-
 cd NovaV2\NovaV2.Host
-Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- --game ..\..\V12-Samples\MultiplayerDemo --xr 0
+Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- `
+    --game ..\..\V12-Samples\MultiplayerDemo --xr 0 --host
 ```
 
-Start a client in another terminal:
+Start a client in another terminal, pointing at the host:
 
 ```powershell
-$env:V12_MP_MODE="client"
-$env:V12_MP_HOST="127.0.0.1"
-$env:V12_MP_PORT="7777"
-
 cd NovaV2\NovaV2.Host
-Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- --game ..\..\V12-Samples\MultiplayerDemo --xr 0
+Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- `
+    --game ..\..\V12-Samples\MultiplayerDemo --xr 0 --join 127.0.0.1
 ```
+
+The same works for an exported app: `.\bin\MultiplayerDemo.exe --join 127.0.0.1`
+(no environment variable). Use `--join <address>:<port>` when the host is not on
+`7777`.
 
 For desktop testing, always pass `--xr-mode off` (Godot) and `--xr 0`
 (NovaV2). Omit both for VR, or pass `--xr on`.
@@ -85,11 +114,12 @@ For desktop testing, always pass `--xr-mode off` (Godot) and `--xr 0`
 After packing, point the host at the archive:
 
 ```powershell
-$env:V12_MP_MODE="host"
-Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- --pak ..\..\V12-Samples\MultiplayerDemo\bin\MultiplayerDemo.v12pak --xr 0
+Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- `
+    --pak ..\..\V12-Samples\MultiplayerDemo\bin\MultiplayerDemo.v12pak --xr 0 --host
 ```
 
-The client uses the same `--pak` path with `V12_MP_MODE=client`.
+The client uses the same `--pak` path with `--join <address>[:port]` instead of
+`--host`.
 
 ## XR
 
@@ -121,19 +151,22 @@ the flat path without starting OpenXR.
   host still owns the result.
 - In XR the body follows the headset, so stepping around the play space moves the
   visible avatar instead of leaving it at the spawn point.
-- The host's own avatar is visible to it, so the local XR hand meshes are hidden
-  to avoid drawing a second pair of hands over the replicated ones. A client
-  hides its own avatar and keeps its local rig hands.
-- Clients receive `PlayerWelcome` with the avatar assigned to them and hide their
-  own visual subtree. The desktop camera follows the local prediction while the
+- Every spawned avatar carries `LocalViewOverrideComponent` with
+  `Targets = "Head"` and `XrTargets = "LeftHand;RightHand"`, so the peer that
+  owns the body hides its own head and, in XR, the replicated hands while the
+  local rig supplies tracked hands. The host and other clients see the full
+  body.
+- Clients receive `PlayerWelcome` with the avatar assigned to them and show
+  their body; the view override only removes the parts that would block a
+  first-person camera. The desktop camera follows the local prediction while the
   host keeps the replicated body authoritative; XR uses the local headset pose.
 
 ## Movement envelope
 
-The demo uses `V12.Basic.Player.MovementEnvelope`, the same ADSR envelope as the
-shared `PlayerMotorComponent`: attack, decay to sustain, and release. It shapes
-input speed, not collision response, so movement starts and stops with a little
-weight while the host remains authoritative.
+The demo uses `V12.Basic.Player.MovementEnvelope`, the ADSR envelope once shared
+with the removed `PlayerMotorComponent`: attack, decay to sustain, and release. It
+shapes input speed, not collision response, so movement starts and stops with a
+little weight while the host remains authoritative.
 
 The envelope value is sampled per fixed step and carried in
 `PlayerInputCommand.Envelope`. The host applies that exact value in

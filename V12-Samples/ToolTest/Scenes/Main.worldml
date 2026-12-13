@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="utf-8"?>
+<World name="ToolTest">
+	<!--
+		Desktop tool test.
+
+		The player is one authored tree: the body element carries the rig, the view
+		rig, the laser and the world-editor tool; the camera is its child. Sky and
+		floor are deliberately plain so the only thing to look at is the tool
+		behaviour: select, move, rotate, scale, spawn, inspect, delete and paint,
+		plus three physical buttons that press through the same aim ray.
+	-->
+	<Element name="Environment">
+		<Component type="EnvironmentComponent" Mode="SolidColor" SkyR="0.055" SkyG="0.065" SkyB="0.075" AmbientR="0.24" AmbientG="0.25" AmbientB="0.27" AmbientEnergy="1.1" ShadowsEnabled="True" ShadowDistance="40" ShadowBias="2" ShadowNormalBias="1" ShadowOpacity="1" FogMode="None" />
+	</Element>
+
+	<Element name="Sun">
+		<LocalTransform>
+			<Rotation>-55,35,0</Rotation>
+		</LocalTransform>
+		<Component type="GenericLightComponent" ColorR="1" ColorG="0.95" ColorB="0.88" Energy="1.6" Type="Directional" Range="80" ShadowEnabled="True" />
+	</Element>
+
+	<Element name="Fill">
+		<LocalTransform>
+			<Rotation>20,-140,0</Rotation>
+		</LocalTransform>
+		<Component type="GenericLightComponent" ColorR="0.4" ColorG="0.5" ColorB="0.62" Energy="0.35" Type="Directional" Range="80" ShadowEnabled="False" />
+	</Element>
+
+	<!-- Floor. The spawn mode drops boxes onto it. -->
+	<Element name="Floor">
+		<LocalTransform>
+			<Position>0,-0.5,0</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="30" Height="1" Depth="30" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.16" G="0.17" B="0.18" A="1" Roughness="0.95" />
+		<Component type="ColliderComponent" Shape="Box" Width="30" Height="1" Depth="30" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+	</Element>
+
+	<!--
+		Editor targets. Static so a click selects and transforms them, and the
+		material is distinct per box so Paint is obvious.
+	-->
+	<Element name="Target_A">
+		<LocalTransform>
+			<Position>-2,0.5,2</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1" Height="1" Depth="1" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.55" G="0.25" B="0.2" A="1" Roughness="0.7" />
+		<Component type="ColliderComponent" Shape="Box" Width="1" Height="1" Depth="1" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+	</Element>
+
+	<Element name="Target_B">
+		<LocalTransform>
+			<Position>0,0.65,1.4</Position>
+			<Rotation>0,22,0</Rotation>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.2" Height="1.3" Depth="1" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.2" G="0.42" B="0.3" A="1" Roughness="0.65" />
+		<Component type="ColliderComponent" Shape="Box" Width="1.2" Height="1.3" Depth="1" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+	</Element>
+
+	<Element name="Target_C">
+		<LocalTransform>
+			<Position>2.1,0.45,2.2</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="0.9" Height="0.9" Depth="0.9" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.22" G="0.28" B="0.5" A="1" Roughness="0.6" />
+		<Component type="ColliderComponent" Shape="Box" Width="0.9" Height="0.9" Depth="0.9" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+	</Element>
+
+	<!-- Back wall and the three raycast buttons. -->
+	<Element name="Wall">
+		<LocalTransform>
+			<Position>0,1,-2.6</Position>
+			<Scale>1,1,1</Scale>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="9" Height="3" Depth="0.2" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.12" G="0.13" B="0.14" A="1" Roughness="0.9" />
+		<Component type="ColliderComponent" Shape="Box" Width="9" Height="3" Depth="0.2" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+	</Element>
+
+	<Element name="Button_Blue">
+		<LocalTransform>
+			<Position>-1.7,1.5,-2.44</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.1" Height="0.32" Depth="0.08" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.25" G="0.45" B="0.75" A="1" Roughness="0.4" />
+		<Component type="ColliderComponent" Shape="Box" Width="1.1" Height="0.32" Depth="0.08" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+		<Component type="ButtonComponent" Label="Spawn" />
+	</Element>
+
+	<Element name="Button_Orange">
+		<LocalTransform>
+			<Position>0,1.5,-2.44</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.1" Height="0.32" Depth="0.08" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.75" G="0.45" B="0.18" A="1" Roughness="0.4" />
+		<Component type="ColliderComponent" Shape="Box" Width="1.1" Height="0.32" Depth="0.08" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+		<Component type="ButtonComponent" Label="Rotate" />
+	</Element>
+
+	<Element name="Button_Green">
+		<LocalTransform>
+			<Position>1.7,1.5,-2.44</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.1" Height="0.32" Depth="0.08" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.3" G="0.62" B="0.35" A="1" Roughness="0.4" />
+		<Component type="ColliderComponent" Shape="Box" Width="1.1" Height="0.32" Depth="0.08" />
+		<Component type="PhysicsBodyComponent" BodyType="Static" GravityScale="1" GroundProbeDistance="0" LockRotation="False" />
+		<Component type="ButtonComponent" Label="Delete" />
+	</Element>
+
+	<!-- The player tree. -->
+	<Element name="Player">
+		<LocalTransform>
+			<Position>0,1.2,6</Position>
+		</LocalTransform>
+		<Component type="RigidBodyComponent" Mass="1" GravityScale="1" LinearDamping="0" AngularDamping="0" CanSleep="False" />
+		<Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+		<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" LockRotation="True" GroundProbeDistance="1" />
+		<Component type="PlayerRigComponent" PhysicsBody="True" AutoInput="True" Walk="True" MoveSpeed="3.5" JumpSpeed="5" LookSpeed="1.6" MouseSensitivity="0.0024" />
+		<Component type="PlayerViewRigComponent" ChildrenFollow="True" EyeHeight="1.6" FloorOffset="0.9" CaptureToggle="True" />
+		<Component type="LaserComponent" Length="10" Radius="0.01" ShowBeam="True" Enabled="True" UseCameraOnDesktop="True" UseHandInXr="True" />
+		<Component type="ToolComponent" ToolId="world-editor" Enabled="True" InputEnabled="True" />
+		<Component type="ToolbeltComponent" />
+		<Component type="ToolTestController" />
+		<Component type="MeshComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.2" G="0.22" B="0.24" A="1" Roughness="0.8" />
+
+		<Element name="DesktopCamera">
+			<LocalTransform>
+				<Position>0,0.7,0</Position>
+			</LocalTransform>
+			<Component type="CameraComponent" Projection="Perspective" Fov="70" NearClip="0.05" FarClip="200" IsCurrent="True" />
+		</Element>
+	</Element>
+
+	<Element name="Crosshair">
+		<Component type="CanvasComponent" ScreenSpace="true" Overlay="true" AnchorX="0.5" AnchorY="0.5" Priority="20" Interactive="false" />
+		<Element name="CrosshairDot">
+			<Component type="RectComponent" Width="4" Height="4" BackgroundColor="#f2ede2cc" CornerRadius="2" />
+		</Element>
+	</Element>
+
+	<Element name="Hud">
+		<Component type="CanvasComponent" ScreenSpace="true" AnchorX="0" AnchorY="0" Priority="10" Interactive="false" />
+		<Element name="HudCard">
+			<Component type="RectComponent" Width="500" Height="238" BackgroundColor="#0b0d10e6" CornerRadius="0" />
+			<Element name="HudLayout">
+				<Component type="VLayoutComponent" Spacing="5" Padding="22" />
+
+				<Element name="HudTitle">
+					<Component type="LabelComponent" Text="TOOL TEST" FontSize="18" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="title" />
+				</Element>
+				<Element name="ModeLabel">
+					<Component type="LabelComponent" Text="MODE SELECT" FontSize="16" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="accent" />
+				</Element>
+				<Element name="HudHint1">
+					<Component type="LabelComponent" Text="Right click captures the mouse  -  Esc releases" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="HudHint2">
+					<Component type="LabelComponent" Text="Left mouse: tool  -  E: undo  -  R: press a button  -  F: beam" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="HudHint3">
+					<Component type="LabelComponent" Text="1 select  2 move  3 rotate  4 scale  5 spawn  6 inspect  7 delete  8 paint" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="EventLabel">
+					<Component type="LabelComponent" Text="Ready" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+			</Element>
+		</Element>
+	</Element>
+</World>

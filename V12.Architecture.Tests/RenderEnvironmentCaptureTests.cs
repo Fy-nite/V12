@@ -44,4 +44,68 @@ public sealed class RenderEnvironmentCaptureTests
         Assert.Equal(48f, environment.Fog.VolumetricLength);
         Assert.Equal(0.3f, environment.Fog.VolumetricSkyAffect);
     }
+
+    [Fact]
+    public void CapturesTheWorldActiveViewsRender()
+    {
+        // Editor shape: the chrome world is focused while its viewport targets
+        // the edited scene world. The scene's environment must win.
+        var root = new GameRoot();
+
+        var scene = root.CreateWorld("Scene");
+        var sceneEnvironment = new Element("SceneEnvironment");
+        sceneEnvironment.AddComponent(new EnvironmentComponent
+        {
+            SkyR = 0.9f,
+            SkyG = 0.1f,
+            SkyB = 0.2f,
+        });
+        scene.AddElement(sceneEnvironment);
+
+        var chrome = root.CreateWorld("Editor");
+        var chromeEnvironment = new Element("EditorEnvironment");
+        chromeEnvironment.AddComponent(new EnvironmentComponent
+        {
+            SkyR = 0.03f,
+            SkyG = 0.03f,
+            SkyB = 0.03f,
+        });
+        chrome.AddElement(chromeEnvironment);
+
+        var view = new Element("SceneView");
+        view.AddComponent(new RenderViewComponent { WorldId = scene.Id });
+        chrome.AddElement(view);
+
+        var environment = RenderEnvironmentCapture.Capture(root);
+
+        Assert.True(environment.HasValue);
+        Assert.Equal(new Vector3(0.9f, 0.1f, 0.2f), environment.Sky.Color);
+    }
+
+    [Fact]
+    public void FallsBackToTheFocusedWorldWhenTheViewWorldHasNoEnvironment()
+    {
+        var root = new GameRoot();
+
+        var scene = root.CreateWorld("Scene");
+
+        var chrome = root.CreateWorld("Editor");
+        var chromeEnvironment = new Element("EditorEnvironment");
+        chromeEnvironment.AddComponent(new EnvironmentComponent
+        {
+            SkyR = 0.03f,
+            SkyG = 0.04f,
+            SkyB = 0.05f,
+        });
+        chrome.AddElement(chromeEnvironment);
+
+        var view = new Element("SceneView");
+        view.AddComponent(new RenderViewComponent { WorldId = scene.Id });
+        chrome.AddElement(view);
+
+        var environment = RenderEnvironmentCapture.Capture(root);
+
+        Assert.True(environment.HasValue);
+        Assert.Equal(new Vector3(0.03f, 0.04f, 0.05f), environment.Sky.Color);
+    }
 }

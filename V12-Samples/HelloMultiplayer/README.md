@@ -56,10 +56,14 @@ client. If a client's view does not follow, the welcome probably did not resolve
 its avatar. The log says `[HelloMultiplayer] Assigned avatar ...` when it does,
 and the sample falls back to the `Avatar_<playerId>` name if the uid is missing.
 
-The client also hides its own replicated body with `Element.Active = false`; the
-3D capture skips inactive elements. That is why you should not see a large blue
-block filling one side of the client view. If you do, the renderer or the sample
-is stale; both need a rebuild.
+The client keeps its own replicated body visible, so looking down shows the
+avatar you are standing in. Each spawned avatar carries
+`LocalViewOverrideComponent` with `Targets = "Head"` and
+`XrTargets = "LeftHand;RightHand"`, so the owning client hides its own head (the
+head cube sits exactly at the desktop camera eye height) and the replicated
+hands while XR is active (the tracked hands come from the local rig). The host
+and every other client still see the full avatar. If you see a large blue block
+filling the view, the sample is stale and needs a rebuild.
 
 ## Hearing yourself
 
@@ -113,10 +117,9 @@ controller:
 - `HelloVoiceInputComponent` adds only `M`, `T`, `V` and a left-click capture.
 - `HelloAvatarSyncComponent` copies the rig pose onto the avatar this peer owns.
 
-`PlayerMotorComponent` is the other engine variant: a motor on a physics body
-with a `LocomotionComponent`, used by HelloXR and Physics Playground. This sample
-uses `PlayerRigComponent` because the player is a simple floor rig with no
-collision body. Neither needs a sample-specific movement controller.
+Heavy multiplayer samples author the player tree instead. This sample uses
+`PlayerRigComponent` because the player is a simple floor rig with no collision
+body; it needs no sample-specific movement controller.
 
 ## Run it
 
@@ -134,7 +137,7 @@ Run the second command in another terminal. The scripts set `V12_MP_MODE`,
 
 ```powershell
 .\scripts\run-host.ps1 -Demo HelloMultiplayer -Xr off -Arguments '--host','--port','7788'
-.\scripts\run-client.ps1 -Demo HelloMultiplayer -Xr off -Arguments '--join','127.0.0.1','--port','7788'
+.\scripts\run-client.ps1 -Demo HelloMultiplayer -Xr off -Arguments '--join','127.0.0.1:7788'
 ```
 
 The scripts find the renderer build under `~/.purr/renderers/<name>/<rid>/` and
@@ -155,17 +158,42 @@ Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- `
     --game ..\..\V12-Samples\HelloMultiplayer --xr 0 --join 127.0.0.1
 ```
 
-The sample reads `GameRoot.LaunchArguments`, so both spellings work:
+The sample reads `GameRoot.LaunchArguments`, so both spellings work. The join
+target takes an optional inline port, so one switch is enough:
+
+```powershell
+# host on every interface, default port
+.\bin\HelloMultiplayer.exe --host
+
+# host on one address only (clients must reach that address)
+.\bin\HelloMultiplayer.exe --host 192.168.0.107
+.\bin\HelloMultiplayer.exe --host 192.168.0.107:7788
+
+# client: no environment variable needed
+.\bin\HelloMultiplayer.exe --join 192.168.0.107
+.\bin\HelloMultiplayer.exe --join 192.168.0.107:7788
+```
 
 | Argument | Meaning |
 |---|---|
-| `--host` | Host this session |
-| `--host 10.0.0.5` | Shorthand for `--join 10.0.0.5` |
-| `--join 10.0.0.5` | Join a host (alias: `--server`) |
+| `--host` | Host on all interfaces (`0.0.0.0`), default port |
+| `--host 192.168.0.107` | Host listening only on that address |
+| `--host 192.168.0.107:7788` | Host on that address and port |
+| `--bind 192.168.0.107` | Same bind, spelled out; also hosts on its own |
+| `--join 10.0.0.5` | Join a host on `7777` (alias: `--server`) |
+| `--join 10.0.0.5:7788` | Join a host on a specific port |
+| `--join [::1]:7788` | IPv6 endpoint |
+| `--mode client --host 10.0.0.5` | Old join shorthand; only reads as a join with `--mode client` |
+| `--HostAddress 10.0.0.5` | Same as `--join`; the run scripts' spelling |
 | `--mode host\|client\|solo` | Explicit mode |
 | `--port 7777` | UDP port, default `7777` |
+| `--solo` / `--off` | Local only |
 
-Gamepaks read the parsed arguments from `GameRoot.Instance.LaunchArguments`. See
+A port written into the address wins over `--port`. The environment variables
+still work as fallbacks: `V12_MP_HOST` (client target) and `V12_MP_BIND`
+(host listen address) may each carry a port too. The parser is
+`V12-Engine/Core/Networking/MultiplayerLaunchOptions.cs`; gamepaks read the raw
+tokens from `GameRoot.Instance.LaunchArguments`. See
 `V12-Engine/Core/CommandLine/LaunchArguments.cs`.
 
 ## Audio requirements

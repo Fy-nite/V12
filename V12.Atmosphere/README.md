@@ -19,9 +19,32 @@ Reference the package from a game project:
 <PackageReference Include="Finite.V12.Atmosphere" Version="1.0.0" />
 ```
 
-`vcsdk pack` ships `V12.Atmosphere.dll` inside the pak. The service creates
-itself the first time a component needs it, so there is no gamepak hook to
-write. Hosts that prefer explicit setup can call
+`V12.Atmosphere` is an optional engine module, not part of the renderer. After a
+restore, run `tools/sync-v12.ps1` so every renderer slot carries
+`V12.Atmosphere.dll`, or add this to the game project to put the assembly inside
+the pak:
+
+```xml
+<ItemGroup>
+  <V12PakExtension Include="V12.Atmosphere" />
+</ItemGroup>
+```
+
+WorldML resolves component types by scanning assemblies that are already
+loaded, and a referenced package loads lazily. If the world uses Atmosphere
+components, pin the package in the gamepak's static constructor before world
+parsing:
+
+```csharp
+static MyGamepak()
+{
+    System.Reflection.Assembly.Load("V12.Atmosphere");
+    _ = typeof(V12.Atmosphere.EnvironmentService);
+}
+```
+
+The service creates itself the first time a component needs it, so there is no
+service-registration hook to write. Hosts that prefer explicit setup can call
 `EnvironmentRegistry.RegisterAll(root)` first.
 
 ## The sample
@@ -35,7 +58,7 @@ write. Hosts that prefer explicit setup can call
 | `OxygenFraction` | 0..1 | 0.2095 |
 | `TemperatureC` | degrees Celsius | 15 |
 | `Density` | kg/m³ | 1.225 air, 1000 water |
-| `Wind` | m/s vector | zero in liquid/vacuum |
+| `Wind` | m/s vector | zero for profiles, compartments and vacuum; a volume may author a current |
 
 Helpers:
 
@@ -44,7 +67,7 @@ Helpers:
 | `OxygenPartialPressureKPa` | `PressureKPa * OxygenFraction` |
 | `IsBreathable(minO2 = 16, minTotal = 50)` | enough oxygen *partial* pressure and total pressure |
 | `IsVacuum` | vacuum fluid or under 0.1 kPa |
-| `SoundSpeed` | ideal-gas speed in air, 1480 m/s water, 0 in vacuum |
+| `SoundSpeed` | ideal-gas speed in air and custom fluids, 1480 m/s water, 0 in vacuum |
 | `WindSpeed` | magnitude of `Wind` |
 | `Describe()` | `"vacuum"`, `"thin air"`, `"breathable air"`, `"water"` |
 | `Lerp(a, b, t)` | blend two samples, e.g. a volume edge |
@@ -56,21 +79,34 @@ above roughly 59 km.
 
 ## Precedence
 
-`EnvironmentService.Sample(worldPoint)` composes, in order:
+`EnvironmentService.Sample(worldPoint)` composes a priority stack:
 
-1. **Sealed compartments** — an interior reports its own atmosphere.
-2. **Environment volumes** — water, gas pockets, smoke, artificial air. Highest
-   `Priority` wins; edges blend over `BlendDistance`.
+1. **Sealed compartments** — an interior reports its own atmosphere. Default
+   priority 100.
+2. **Environment volumes** — water, gas pockets, smoke, artificial air. Default
+   priority 10. Highest `Priority` wins; a partial edge weight blends into the
+   next lower layer rather than always into the bare planet.
 3. **Environment profile** — the nearest enabled planet atmosphere, sampled by
    altitude with an exponential pressure curve and a temperature lapse.
 4. **Sea-level air** — the fallback when nothing is authored.
 
-`SampleOutside(point)` skips regions. Use it when a compartment equalises with
-the outside, or for weather that should ignore a cabin.
+A volume's `BlendDistance` is a soft edge inside its surface. A pool inside a
+room volume therefore blends into the room at its edge, not into the planet
+atmosphere.
+
+`SampleExcept(point, region)` ignores one region and composes everything else.
+A sealed compartment uses it to equalise with whatever surrounds it, so a
+submarine leaks toward the water it sits in and a room inside a room leaks
+toward the outer room.
+
+`SampleOutside(point)` ignores every region and returns only the planet profile
+or the fallback. Use it for weather that should ignore a cabin, or when you
+really want the bare planet layer.
 
 ## Components
 
-All four are authorable from WorldML and editable in the inspector.
+All four are authorable from WorldML (pin the package in a gamepak, see Install)
+and editable in the inspector.
 
 ### `EnvironmentProfileComponent`
 
@@ -100,7 +136,7 @@ included).
 | `Shape` | `Box` | `Box` or `Sphere` |
 | `Width` / `Height` / `Depth` | 4 / 3 / 4 | box size |
 | `Radius` | 2 | sphere radius |
-| `BlendDistance` | 0.5 | metres of soft edge; 0 is a hard boundary |
+| `BlendDistance` | 0.5 | metres of soft edge; 0 is a hard boundary. Clamped to the volume's half-thickness. |
 | `Fluid` | `Water` | fluid type |
 | `PressureKPa` | 101.325 | pressure inside |
 | `OxygenFraction` | 0.2095 | oxygen inside |
@@ -120,28 +156,49 @@ A pressurised interior: cabin, cockpit, cargo hold, submarine or suit volume.
 | Property | Default | Meaning |
 |---|---|---|
 | `Radius` | 3 m | interior test sphere |
-| `VolumeM3` | 30 | interior volume |
+| `VolumeM3` | 30 | interior volume; the gas leak uses a 30 m³ reference |
 | `PressureKPa` | 101.325 | interior pressure |
 | `OxygenFraction` | 0.2095 | interior oxygen |
 | `TemperatureC` | 21 | interior temperature |
-| `LeakRate` | 0 (1/s) | equalisation toward the outside; 0 is sealed |
-| `TemperatureLeakRate` | 0.02 (1/s) | slower temperature equalisation |
+| `LeakRate` | 0 (1/s) | gas equalisation toward the outside; 0 is sealed |
+| `TemperatureLeakRate` | 0 (1/s) | temperature equalisation; 0 holds the interior temperature |
 | `Priority` | 100 | beats volumes by default |
 | `Enabled` | true | |
 
-Leak rates worth starting from:
+Gas leak rates worth starting from:
 
 | Situation | `LeakRate` |
 |---|---|
-| Perfectly sealed | 0 |
+| Sealed gas | 0 |
 | Pinhole | 0.01 – 0.1 |
 | Open hatch | 0.5 |
 | Blown door | 2+ |
 
-Gameplay hooks: `OpenLeak(rate)`, `Seal()`, `Repressurise(pressure, oxygen)`.
+Gameplay hooks: `OpenLeak(rate, temperatureRate)`, `Seal()`,
+`Repressurise(pressure, oxygen)`, `Heat(degreesC)` and `Cool(degreesC)`.
 
-Each `Update` moves pressure and oxygen toward `SampleOutside`, and temperature
-more slowly. A compartment with `LeakRate = 0` never changes on its own.
+Each `Update` moves pressure and oxygen toward whatever surrounds the
+compartment (`SampleExcept`, so water still counts) and temperature at
+`TemperatureLeakRate`. A sealed compartment with `LeakRate = 0` and
+`TemperatureLeakRate = 0` holds its pressure, oxygen and temperature on its own.
+
+`OpenLeak(rate)` opens the gas and, when no temperature rate was authored,
+derives a slower temperature exchange at one twentieth of the gas rate. Pass
+`temperatureRate: 0` for a gas-only leak. `Seal()` closes both.
+
+A heater or life-support script calls `Heat(rate * deltaTime)`; a sun or
+day/night cycle can drive `EnvironmentProfileComponent.SeaLevelTemperatureC`
+and a compartment with a non-zero `TemperatureLeakRate` follows it. This keeps
+a sealed room comfortable and makes it possible to heat a leaking one.
+
+```csharp
+// A sun/day-night driver on the planet profile. A hull with
+// TemperatureLeakRate > 0 follows it; the default 0 stays insulated.
+profile.SeaLevelTemperatureC = 15f + 10f * MathF.Sin(dayPhase);
+
+// A heater warms a sealed room without touching the outside.
+compartment.Heat(heaterDegreesPerSecond * deltaTime);
+```
 
 ### `EnvironmentProbeComponent`
 
@@ -158,7 +215,9 @@ Read-only members: `PressureKPa`, `OxygenFraction`, `OxygenPartialKPa`,
 `DescriptionText`, and the raw `Sample`.
 
 Put it on the player body (or a HUD anchor) and read the properties. No
-atmosphere maths leaks into gameplay code.
+atmosphere maths leaks into gameplay code. The probe runs on every peer
+(`SimulationScope.Everywhere`), so a client HUD samples the remote world it
+renders even when the player body is host-simulated.
 
 ## WorldML quick start
 
@@ -191,6 +250,10 @@ atmosphere maths leaks into gameplay code.
   </Element>
 </World>
 ```
+
+In a packaged gamepak, pin `V12.Atmosphere` in the gamepak's static constructor
+before this world is parsed (see Install). Otherwise the WorldML parser cannot
+see the component types and silently drops them.
 
 ## Code
 
@@ -229,11 +292,15 @@ Tuning numbers (Earth-like curve):
   and weather subscribe to the sample; they do not depend on each other.
 - **Air is a curve, not a fluid simulation.** That is the point: it is cheap and
   it covers altitude, pools, cabins and space.
-- **Deterministic and local.** The sample is a pure function of authored data and
-  a point, so clients can compute it from replicated state instead of streaming
-  results.
-- **The outside is just another sample.** Decompression, diving and altitude all
-  use the same comparison.
+- **Deterministic and local.** The sample is a pure function of current world
+  state and a point. The service scans loaded worlds, including remote replicas
+  on a client and paused preview worlds. Mutable fields (`PressureKPa`,
+  `OxygenFraction`, `TemperatureC`, `LeakRate`, and the volume fields a game
+  drives at runtime) are `[Sync]`, so clients compute from replicated state
+  instead of streaming results. The probe itself runs everywhere.
+- **The outside is just another sample.** Decompression, diving and altitude use
+  the same comparison; `SampleExcept` is what lets a submerged compartment
+  compare against the water rather than the bare planet.
 
 ## Deliberate limits
 
@@ -245,6 +312,10 @@ Tuning numbers (Earth-like curve):
   it from a script.
 - Rotating planets and nested atmospheres are out of scope; gravity still comes
   from `V12.Gravity`.
+- The service is world-agnostic: `Sample(point)` composes every loaded world at
+  that coordinate. A game that simulates several worlds at once should keep
+  their volumes/profile centres apart or query the service through a
+  world-aware wrapper of its own.
 
 ## Extending
 
@@ -266,7 +337,9 @@ the world every 0.25 s and when elements are added or removed.
 
 `V12.Architecture.Tests/EnvironmentPackageTests.cs` covers the altitude curve,
 vacuum falloff, partial-pressure breathability, the no-authored-world fallback,
-volume override and edge blending, and compartment override, leak and seal.
+volume override and edge blending, compartment override, leak and seal, remote
+world sampling, probe scope, volume-scaled leaks, submerged compartments and
+layered volume edges.
 
 ```powershell
 dotnet test V12.Architecture.Tests -c Release --filter "FullyQualifiedName~EnvironmentPackageTests"

@@ -22,22 +22,32 @@ public sealed class VoxelChunkMesh : ComponentBase, IMeshRenderable
 {
     private VoxelPlanetComponent? _planet;
     private VoxelChunkKey _key;
+    private bool _skirt;
     private VoxelMeshData _data = VoxelMeshData.Empty;
     private bool _needsRebuild = true;
 
     /// <summary>WorldML/Activator-friendly constructor. Bind before attaching.</summary>
     public VoxelChunkMesh() { }
 
-    internal VoxelChunkMesh(VoxelPlanetComponent planet, VoxelChunkKey key)
+    internal VoxelChunkMesh(VoxelPlanetComponent planet, VoxelChunkKey key, bool skirt)
     {
         _planet = planet ?? throw new ArgumentNullException(nameof(planet));
         _key = key;
-        Name = $"Voxel {key.X}_{key.Y}_{key.Z}";
+        _skirt = skirt;
+        Name = key.Level == 0
+            ? $"Voxel {key.X}_{key.Y}_{key.Z}"
+            : $"Voxel {key.X}_{key.Y}_{key.Z}_L{key.Level}";
     }
 
     public override string Description => "Deformable terrain chunk";
 
     public VoxelChunkKey Key => _key;
+
+    /// <summary>LOD level this chunk was meshed at. 0 is the base voxel size.</summary>
+    public int Level => _key.Level;
+
+    /// <summary>True when the chunk hangs a skirt from its border edges.</summary>
+    public bool HasSkirt => _skirt;
 
     /// <summary>True until the next <see cref="Rebuild"/> produces fresh geometry.</summary>
     public bool NeedsRebuild => _needsRebuild;
@@ -64,10 +74,21 @@ public sealed class VoxelChunkMesh : ComponentBase, IMeshRenderable
     /// <summary>Current chunk geometry, or an empty mesh before the first rebuild.</summary>
     public VoxelMeshData Data => _data;
 
+    /// <summary>
+    /// Installs prebuilt geometry. Used by the planet's asynchronous mesher: the
+    /// worker builds the arrays and the game thread swaps them in.
+    /// </summary>
+    public void SetData(VoxelMeshData data)
+    {
+        _data = data;
+        _needsRebuild = false;
+        MarkDirty();
+    }
+
     private VoxelMeshData Build()
     {
         VoxelTerrain? terrain = _planet?.Terrain;
-        return terrain is null ? VoxelMeshData.Empty : terrain.BuildChunkMesh(_key);
+        return terrain is null ? VoxelMeshData.Empty : terrain.BuildChunkMesh(_key, _skirt);
     }
 
     // ── IMeshRenderable ─────────────────────────────────────────────────────

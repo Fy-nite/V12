@@ -5,7 +5,6 @@ $ErrorActionPreference = 'Stop'
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:ReleasesRoot =
     if ($env:V12_RELEASES) { $env:V12_RELEASES }
-    elseif (Test-Path -LiteralPath 'D:\releases' -PathType Container) { 'D:\releases' }
     else { Join-Path $script:RepoRoot 'releases' }
 
 function Get-V12RepoRoot { return $script:RepoRoot }
@@ -25,11 +24,10 @@ function Find-V12Godot {
     $candidates = New-Object System.Collections.Generic.List[string]
     if ($env:GODOT_EXE) { $candidates.Add($env:GODOT_EXE) }
 
-    $candidates.Add('C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64_console.exe')
-    $candidates.Add('C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64.exe')
-
-    $command = Get-Command 'Godot_v*_console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($command) { $candidates.Add($command.Source) }
+    foreach ($name in @('Godot_v*_console.exe', 'godot_console.exe', 'godot.exe', 'godot')) {
+        $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command) { $candidates.Add($command.Source) }
+    }
 
     foreach ($candidate in $candidates) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {

@@ -10,8 +10,8 @@ This guide covers the day-to-day workflow for changing V12, building it, and kee
 - The sibling checkout layout if you build `V12Studio`:
 
 ```
-D:\git\V12-Monorepo
-D:\git\V12Studio
+<parent-folder>\V12-Monorepo
+<parent-folder>\V12Studio
 ```
 
 `V12Studio/Directory.Build.props` points at `..\V12-Monorepo` by default. Override `V12MonorepoRoot` or the individual project paths with `-p:` if your layout differs.
@@ -24,10 +24,10 @@ Clone the super-repo with submodules:
 git clone --recurse-submodules https://github.com/fy-nite/V12-Monorepo.git
 ```
 
-If the submodules are already present but stale:
+If the submodules are already present but stale, update them from the repo root:
 
 ```powershell
-git -C D:\git\V12-Monorepo submodule update --init --recursive
+git submodule update --init --recursive
 ```
 
 A change to an engine, Basic, Nova or Paper file is a change in that submodule. Commit it in the submodule first, then bump the gitlink in the super-repo.
@@ -161,11 +161,11 @@ vcsdk sync --build-renderer novav2 --rid win-x64,linux-x64,linux-arm64
 ```
 
 This builds after the pack phase from the same synced source and version:
-dotnet single-file publishes for MonoGame/Rockstar, and a Godot headless
-export for NovaV2 using the preset matching each RID in
-`NovaV2.Host/export_presets.cfg` (found via `--godot`, `$GODOT`, or PATH),
-followed by the missing-assemblies fill and verification. NovaV2 RIDs
-without a preset (today anything macOS) fail before packing with the
+dotnet single-file publishes for Rockstar and the windowless
+`V12.Headless` host, and a Godot headless export for NovaV2 using the preset
+matching each RID in `NovaV2.Host/export_presets.cfg` (found via `--godot`,
+`$GODOT`, or PATH), followed by the missing-assemblies fill and verification.
+NovaV2 RIDs without a preset (today anything macOS) fail before packing with the
 available RIDs listed. `vcsdk sync --list --build-renderer <id> --rid <rid>`
 prints the plan without building.
 

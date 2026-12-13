@@ -1,39 +1,61 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <!--
   Voxel Planet.
 
-  The planet is a VoxelPlanetComponent on one element. It builds its own chunk
-  elements after the first fixed step, so this file only declares the planet,
-  the lights and the fly camera the tool drives.
+  One element carries the planet. Its chunk elements are streamed at LOD around
+  the player: full voxel detail near the camera, doubling each ring outward, and
+  a coarsest ring that covers the whole planet so the silhouette stays whole.
+
+  The player is a physics character body on the same element as its camera, so
+  the desktop camera rides the simulated capsule. VoxelColliderComponent turns
+  the near chunks into static Bepu meshes and GravitySourceComponent replaces
+  world-down gravity with a point mass, so the player falls toward the centre and
+  can walk all the way around the planet.
 -->
 <World name="VoxelPlanet">
 	<Element name="Sun">
 		<LocalTransform>
 			<Rotation>-50,30,0</Rotation>
 		</LocalTransform>
-		<Component type="GenericLightComponent" ColorR="1" ColorG="0.93" ColorB="0.82" Energy="1.05" Type="Directional" Range="160" ShadowEnabled="True" />
+		<Component type="GenericLightComponent" ColorR="1" ColorG="0.93" ColorB="0.82" Energy="1.05" Type="Directional" Range="600" ShadowEnabled="True" />
 	</Element>
 
 	<Element name="Fill">
 		<LocalTransform>
 			<Rotation>18,-140,0</Rotation>
 		</LocalTransform>
-		<Component type="GenericLightComponent" ColorR="0.34" ColorG="0.44" ColorB="0.56" Energy="0.38" Type="Directional" Range="160" ShadowEnabled="False" />
+		<Component type="GenericLightComponent" ColorR="0.34" ColorG="0.44" ColorB="0.56" Energy="0.38" Type="Directional" Range="600" ShadowEnabled="False" />
 	</Element>
 
 	<Element name="Environment">
-		<Component type="EnvironmentComponent" Mode="SolidColor" SkyR="0.014" SkyG="0.017" SkyB="0.022" AmbientR="0.38" AmbientG="0.42" AmbientB="0.50" AmbientEnergy="0.60" ShadowsEnabled="True" ShadowDistance="120" ShadowBias="2" ShadowNormalBias="1" ShadowOpacity="1" />
+		<Component type="EnvironmentComponent" Mode="SolidColor" SkyR="0.014" SkyG="0.017" SkyB="0.022" AmbientR="0.38" AmbientG="0.42" AmbientB="0.50" AmbientEnergy="0.60" ShadowsEnabled="True" ShadowDistance="600" ShadowBias="2" ShadowNormalBias="1" ShadowOpacity="1" />
 	</Element>
 
 	<Element name="Planet">
-		<Component type="VoxelPlanetComponent" Radius="28" VoxelSize="1" ChunkCells="8" Seed="1207" NoiseAmplitude="2.9" NoiseFrequency="0.075" CrustThickness="4" />
+		<Component type="VoxelPlanetComponent"
+		           Radius="500" VoxelSize="1" ChunkCells="16"
+		           Seed="1207" NoiseAmplitude="12" NoiseFrequency="0.03" NoiseOctaves="3"
+		           CrustThickness="8"
+		           DetailDistance="64" ViewDistance="600"
+		           LodHysteresis="1.25" MaxLoadedChunks="4000"
+		           ChunksPerTick="12" SelectionInterval="0.15"
+		           SectorMerging="True" SectorChunks="4" SectorsPerTick="4"
+		           ThreadedMeshing="True" MesherThreads="0" />
+		<Component type="VoxelColliderComponent" CollisionRadius="48" BodiesPerTick="3" />
+		<Component type="GravitySourceComponent" Mu="2452500" SurfaceRadius="500" SphereOfInfluence="5000" />
 	</Element>
 
 	<Element name="Player">
-		<Component type="VoxelPlanetFlyTool" CarveStartupCrater="True" />
+		<LocalTransform>
+			<Position>0,515,0</Position>
+		</LocalTransform>
+		<Component type="RigidBodyComponent" Mass="75" GravityScale="1" LinearDamping="0.05" AngularDamping="0.05" CanSleep="False" />
+		<Component type="ColliderComponent" Shape="Capsule" Width="0.7" Height="1.8" Depth="0.7" />
+		<Component type="PhysicsBodyComponent" BodyType="Character" GravityScale="1" LockRotation="True" GroundProbeDistance="1.2" />
+		<Component type="VoxelPlanetPlayerComponent" MoveSpeed="6" SprintMultiplier="1.7" JumpSpeed="6.2" EyeHeight="0.75" CarveStartupCrater="True" />
 
 		<Element name="DesktopCamera">
-			<Component type="CameraComponent" Projection="Perspective" Fov="72" NearClip="0.1" FarClip="600" IsCurrent="True" />
+			<Component type="CameraComponent" Projection="Perspective" Fov="78" NearClip="0.05" FarClip="2000" IsCurrent="True" />
 		</Element>
 	</Element>
 
@@ -47,7 +69,7 @@
 	<Element name="Hud">
 		<Component type="CanvasComponent" ScreenSpace="true" AnchorX="0" AnchorY="0" Priority="10" />
 		<Element name="HudCard">
-			<Component type="RectComponent" Width="372" Height="176" BackgroundColor="#0b0d10e6" CornerRadius="0" />
+			<Component type="RectComponent" Width="456" Height="196" BackgroundColor="#0b0d10e6" CornerRadius="0" />
 			<Element name="HudLayout">
 				<Component type="VLayoutComponent" Spacing="5" Padding="22" />
 
@@ -64,7 +86,7 @@
 					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
 				</Element>
 				<Element name="HudHint2">
-					<Component type="LabelComponent" Text="WASD fly  -  Space / Ctrl up / down  -  Shift fast" />
+					<Component type="LabelComponent" Text="WASD walk  -  Space jump  -  Shift sprint" />
 					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
 				</Element>
 				<Element name="HudHint3">

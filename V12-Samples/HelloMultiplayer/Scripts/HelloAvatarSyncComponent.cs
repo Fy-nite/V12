@@ -53,10 +53,10 @@ public sealed class HelloAvatarSyncComponent : ComponentBase
     /// <summary>The avatar this peer controls, or null before the welcome resolves.</summary>
     public IWorldElement? Avatar => _avatar;
 
-    public void SetAvatar(IWorldElement? avatar)
+    public void SetAvatar(IWorldElement? avatar, bool teleport = true)
     {
         _avatar = avatar;
-        if (avatar is null || _owner is null)
+        if (avatar is null || _owner is null || !teleport)
             return;
 
         // Each peer starts at the spawn the host assigned, not at the scene's

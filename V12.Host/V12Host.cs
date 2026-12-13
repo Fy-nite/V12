@@ -88,6 +88,19 @@ public sealed class V12Host : IDisposable
 
         _started = true;
 
+        // Publish the host's writable user directory. Gamepaks cannot query
+        // V12HostOptions (the host supplies the pak), but an editor still
+        // needs a real path for projects on Android where MyDocuments and
+        // LocalApplicationData can be empty.
+        string userDirectory = string.IsNullOrWhiteSpace(_options.UserDirectory)
+            ? V12PakResolver.DefaultUserDirectory()
+            : _options.UserDirectory!;
+        if (!string.IsNullOrWhiteSpace(userDirectory))
+        {
+            try { Root.Registry.RegisterOrReplace("UserDirectory", userDirectory); }
+            catch { }
+        }
+
         ApplyHostHooks();
         RegisterLooseShaders();
 
@@ -262,7 +275,8 @@ public sealed class V12Host : IDisposable
                 Pak.LoadedWorlds[0].WorldName);
         }
 
-        Root.SelectWorld(Pak.LoadedWorlds[0]);
+        var fallbackWorld = Pak.LoadedWorlds[0];
+        Root.SelectWorld(fallbackWorld);
     }
 
     /// <summary>

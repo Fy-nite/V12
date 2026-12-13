@@ -1,3 +1,4 @@
+using System.IO;
 using V12.Basic.Components.Origami;
 using V12.Components.UI;
 using V12.Core;
@@ -17,8 +18,9 @@ public sealed class FileDialogCaptureTests
     public void FileDialogComponent_CapturesItsConfiguration()
     {
         var (world, browser, dialog) = BuildScene();
+        var startPath = Path.GetTempPath();
         dialog.Mode = FileDialogMode.Save;
-        dialog.StartPath = @"C:\Temp";
+        dialog.StartPath = startPath;
         dialog.Filters = new List<string> { ".txt", ".md" };
         dialog.FilterLabels = new List<string> { "Text files", "Markdown" };
         dialog.Inline = true;
@@ -31,7 +33,7 @@ public sealed class FileDialogCaptureTests
 
         Assert.Equal(UIWidgetKind.FileDialog, node.Kind);
         Assert.Equal((int)FileDialogMode.Save, node.DialogMode);
-        Assert.Equal(@"C:\Temp", node.StartPath);
+        Assert.Equal(startPath, node.StartPath);
         Assert.Equal(new[] { ".txt", ".md" }, node.Filters.ToArray());
         Assert.Equal(new[] { "Text files", "Markdown" }, node.FilterLabels.ToArray());
         Assert.True(node.DialogInline);
@@ -51,14 +53,15 @@ public sealed class FileDialogCaptureTests
         var node = Assert.Single(frame.Nodes, n => n.Name == "Browser");
 
         Assert.True(dialog.IsOpen);
-        node.OnDialogResult!(@"C:\Temp\notes.txt");
+        var resultPath = Path.Combine(Path.GetTempPath(), "notes.txt");
+        node.OnDialogResult!(resultPath);
 
         Assert.False(dialog.IsOpen);
-        Assert.Equal(@"C:\Temp\notes.txt", dialog.Result);
+        Assert.Equal(resultPath, dialog.Result);
 
         var after = GameRoot.Instance!.CaptureUI(world);
         var completed = Assert.Single(after.Nodes, n => n.Name == "Browser");
-        Assert.Equal(@"C:\Temp\notes.txt", completed.DialogResult);
+        Assert.Equal(resultPath, completed.DialogResult);
     }
 
     [Fact]

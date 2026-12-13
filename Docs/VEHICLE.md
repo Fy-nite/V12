@@ -23,6 +23,11 @@ That creates a root dynamic chassis, four visual wheels, an open cockpit and a
 driver seat. The chassis carries `VehicleComponent`; every wheel is a child
 element with `WheelComponent`; the seat is a child with `SeatComponent`.
 
+The same car also exists as an editor asset: `V12-Packs/AcmeVehicles` carries a
+baked `acme.sedan` prefab with the builder's values already resolved, so an
+editor project can place it without a `SpawnVehicle` call. `tools/PrefabBaker`
+regenerates it from the preset; see that pack's README.
+
 To author by hand:
 
 ```xml
@@ -132,6 +137,23 @@ XR origin pitch and roll with the car. Look input turns the rider's head within
 The vehicle's `DriverSeatName` (default `DriverSeat`) selects the seat. An empty
 car ignores throttle when `RequiresDriver` is true and can hold the brake with
 `BrakeWhenEmpty`.
+
+### Entering a seat from gameplay
+
+`VehicleSeatController` is the reusable key handler: put it on the player element
+(or on the rig element) and it enters the nearest unoccupied seat within `Reach`
+on the seat key (default `F`, pad `Y`) and leaves on the same key.
+
+```csharp
+player.AddComponent(new VehicleSeatController());
+```
+
+`Current`, `CurrentVehicle`, `IsSeated`, `SeatEntered` and `SeatExited` feed a HUD
+or a game rule. `TryEnter`, `TryEnterNearest`, `ExitCurrent` and
+`TryGetNearestSeat` work from code with no input at all. `RequireVehicle` limits
+it to seats on a chassis carrying a `VehicleComponent`; leave it off for benches,
+boats and trains. The controller never moves the rig itself:
+`SeatComponent.TryEnter` still owns the anchoring and the exit placement.
 
 ## Modularity
 

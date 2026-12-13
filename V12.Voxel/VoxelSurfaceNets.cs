@@ -42,7 +42,11 @@ public sealed class VoxelMeshData
 /// </summary>
 public static class VoxelSurfaceNets
 {
-    public static VoxelMeshData Build(VoxelTerrain terrain, VoxelChunkKey key, float[] samples)
+    public static VoxelMeshData Build(
+        VoxelTerrain terrain,
+        VoxelChunkKey key,
+        float[] samples,
+        bool skirt = false)
     {
         ArgumentNullException.ThrowIfNull(terrain);
         ArgumentNullException.ThrowIfNull(samples);
@@ -54,9 +58,16 @@ public static class VoxelSurfaceNets
         float h = settings.VoxelSize;
         int stride = n + 2;
 
-        int baseX = key.X * n;
-        int baseY = key.Y * n;
-        int baseZ = key.Z * n;
+        // A level-L chunk samples every 2^L-th base voxel: the grid is the same
+        // size, but each cell spans 2^L metres and the chunk covers 2^L times
+        // the ground. Vertex positions stay on the base lattice, which keeps two
+        // chunks at the same level bit-identical at their shared border.
+        int levelStride = key.Stride;
+        float spacing = h * levelStride;
+
+        int baseX = key.BaseVoxelX(settings);
+        int baseY = key.BaseVoxelY(settings);
+        int baseZ = key.BaseVoxelZ(settings);
 
         // The caller supplies the cached (n + 2)^3 chunk grid: n^3 owned cells
         // plus a one-cell border on the high side. Cells 0..n can be meshed;
@@ -120,15 +131,15 @@ public static class VoxelSurfaceNets
                 continue;
 
             Vector3 localVoxel = new(x, y, z);
-            localVoxel += sum / crossings; // still in voxel units, chunk-relative
+            localVoxel += sum / crossings; // still in LOD cell units, chunk-relative
 
             int vertex = positions.Count;
             cellVertex[Index(x, y, z, cellStride)] = vertex;
 
             // Chunk-local metres for V12 (the chunk element carries the origin).
-            positions.Add(localVoxel * h);
+            positions.Add(localVoxel * spacing);
 
-            Vector3 planetLocal = new Vector3(baseX, baseY, baseZ) + localVoxel;
+            Vector3 planetLocal = new Vector3(baseX, baseY, baseZ) + localVoxel * levelStride;
             planetLocal *= h;
 
             normals.Add(terrain.GradientFromSamples(samples, localVoxel));
@@ -179,10 +190,99 @@ public static class VoxelSurfaceNets
             }
         }
 
+        // ── Skirt: an apron under the open border edges ─────────────────────
+        // A chunk that meets a coarser neighbour ends on the same plane but with
+        // a different border contour. The apron is invisible in the middle of a
+        // ring, and it is what stops a hairline hole at every LOD boundary.
+        if (skirt && indices.Count > 0)
+        {
+            // The gap between two LODs is the displaced detail one level fails
+            // to resolve, not the coarse cell size, so the apron scales with the
+            // noise amplitude instead of the LOD spacing. A tiny skirt under a
+            // coarse chunk is enough to close a hairline seam, and a huge one
+            // would otherwise punch through the planet.
+            float skirtDepth = h * 2f + settings.ReliefAmplitude * 0.5f;
+            AppendSkirts(positions, normals, colors, indices, skirtDepth);
+        }
+
         V12Profiler.Plot("Voxel Vertices", positions.Count);
         V12Profiler.Plot("Voxel Triangles", indices.Count / 3);
 
         return Pack(positions, normals, colors, indices);
+    }
+
+    /// <summary>
+    /// Hangs a quad off every open triangle edge of the finished mesh. Open
+    /// edges only occur where a chunk ends inside another chunk (its border),
+    /// because same-level neighbours own the quads on their shared plane.
+    /// </summary>
+    private static void AppendSkirts(
+        List<Vector3> positions,
+        List<Vector3> normals,
+        List<Vector3> colors,
+        List<uint> indices,
+        float depth)
+    {
+        int triangleIndexCount = indices.Count;
+        var edgeCounts = new Dictionary<long, int>(triangleIndexCount);
+
+        for (int i = 0; i + 2 < triangleIndexCount; i += 3)
+        {
+            AddEdge(edgeCounts, indices[i], indices[i + 1]);
+            AddEdge(edgeCounts, indices[i + 1], indices[i + 2]);
+            AddEdge(edgeCounts, indices[i + 2], indices[i]);
+        }
+
+        var skirtVertices = new Dictionary<uint, uint>();
+        var skirtTriangles = new List<uint>();
+
+        foreach (var pair in edgeCounts)
+        {
+            if (pair.Value != 1)
+                continue;
+
+            uint a = (uint)(pair.Key >> 32);
+            uint b = (uint)(pair.Key & 0xFFFFFFFFu);
+            uint a2 = SkirtVertex(positions, normals, colors, skirtVertices, a, depth);
+            uint b2 = SkirtVertex(positions, normals, colors, skirtVertices, b, depth);
+
+            // Front and back: the apron is seen from both sides of the seam.
+            skirtTriangles.Add(a); skirtTriangles.Add(b); skirtTriangles.Add(b2);
+            skirtTriangles.Add(a); skirtTriangles.Add(b2); skirtTriangles.Add(a2);
+            skirtTriangles.Add(a); skirtTriangles.Add(b2); skirtTriangles.Add(b);
+            skirtTriangles.Add(a); skirtTriangles.Add(a2); skirtTriangles.Add(b2);
+        }
+
+        indices.AddRange(skirtTriangles);
+    }
+
+    private static void AddEdge(Dictionary<long, int> edges, uint a, uint b)
+    {
+        uint lo = a < b ? a : b;
+        uint hi = a < b ? b : a;
+        long key = ((long)lo << 32) | hi;
+        edges[key] = edges.TryGetValue(key, out int count) ? count + 1 : 1;
+    }
+
+    private static uint SkirtVertex(
+        List<Vector3> positions,
+        List<Vector3> normals,
+        List<Vector3> colors,
+        Dictionary<uint, uint> cache,
+        uint source,
+        float depth)
+    {
+        if (cache.TryGetValue(source, out uint existing))
+            return existing;
+
+        int index = (int)source;
+        positions.Add(positions[index] - normals[index] * depth);
+        normals.Add(normals[index]);
+        colors.Add(colors[index]);
+
+        uint created = (uint)(positions.Count - 1);
+        cache[source] = created;
+        return created;
     }
 
     private static void EmitQuad(

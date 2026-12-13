@@ -455,6 +455,11 @@ Written:
 - `ElementRef` / `ComponentRef` as selectors, plus a `Hint` when one is set.
 - Representable complex values as `<Prop><Value .../></Prop>`, skipping default
   values.
+- Scalar lists (`List<string>`, `List<float>` and lists of other simple values)
+  as a block named after the property with a comma-separated body, for example
+  `<ParameterValues>0.4,0.9</ParameterValues>`. The parser reads that form back,
+  so effect parameters and other simple lists survive a save. Lists of objects
+  are still not written.
 
 Never written:
 

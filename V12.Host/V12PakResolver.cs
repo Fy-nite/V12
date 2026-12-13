@@ -154,10 +154,24 @@ public static class V12PakResolver
         if (options.Descriptor is not null)
             return (options.Descriptor, options.DescriptorPath);
 
-        string path = options.DescriptorPath
-            ?? Path.Combine(options.ContentDirectory ?? AppContext.BaseDirectory, DescriptorFileName);
+        if (!string.IsNullOrWhiteSpace(options.DescriptorPath))
+        {
+            string explicitPath = Path.GetFullPath(options.DescriptorPath!);
+            return (V12GameDescriptor.Load(explicitPath), explicitPath);
+        }
 
-        return (V12GameDescriptor.Load(path), File.Exists(path) ? path : null);
+        // Search beside the executable as well as the content directory. A
+        // Godot export reports its data folder as AppContext.BaseDirectory, so
+        // the shipped game.json beside the executable used to be invisible and
+        // an old embedded pak won instead.
+        foreach (string directory in ContentDirectories(options))
+        {
+            string path = Path.Combine(directory, DescriptorFileName);
+            if (V12GameDescriptor.Load(path) is { } descriptor)
+                return (descriptor, path);
+        }
+
+        return (null, null);
     }
 
     /// <summary>Default user directory, when a shell does not supply one.</summary>
@@ -188,12 +202,31 @@ public static class V12PakResolver
 
     private static IEnumerable<string> ContentDirectories(V12HostOptions options)
     {
+        // Beside the executable first: that is where a game build ships
+        // game.json and its pak. Godot exports set AppContext.BaseDirectory to
+        // the data folder, so it alone misses the files next to the game exe.
+        string? executableDirectory = null;
+        try
+        {
+            string? executable = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(executable))
+                executableDirectory = Path.GetDirectoryName(executable);
+        }
+        catch
+        {
+            // ProcessPath is best effort; the other directories still apply.
+        }
+
+        if (!string.IsNullOrWhiteSpace(executableDirectory))
+            yield return executableDirectory!;
+
         if (!string.IsNullOrWhiteSpace(options.ContentDirectory))
             yield return options.ContentDirectory!;
 
         string baseDirectory = AppContext.BaseDirectory;
         if (!string.IsNullOrWhiteSpace(baseDirectory) &&
-            !string.Equals(baseDirectory, options.ContentDirectory, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(baseDirectory, options.ContentDirectory, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(baseDirectory, executableDirectory, StringComparison.OrdinalIgnoreCase))
             yield return baseDirectory;
     }
 

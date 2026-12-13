@@ -10,16 +10,18 @@ V12 is split into a small renderer-agnostic engine, optional extension packages,
 | `V12.Physics` | `V12.Physics` / `Finite.V12.Physics` | Bepu 2 backend, shape/inertia/impulse extensions, fixed-step physics service |
 | `V12.Gravity` | `V12.Gravity` / `Finite.V12.Gravity` | Point-gravity fields, gravity source components, double-precision orbital mechanics |
 | `V12.Atmosphere` | `V12.Atmosphere` / `Finite.V12.Atmosphere` | One environment query: pressure, oxygen, temperature, fluid, density and wind from altitude, volumes and sealed compartments |
-| `V12.Voxel` | `V12.Voxel` / `Finite.V12.Voxel` | Deformable voxel terrain: SDF base, chunked surface-nets meshing, brushes |
+| `V12.Voxel` | `V12.Voxel` / `Finite.V12.Voxel` | Deformable voxel terrain: SDF base, chunked surface-nets meshing, distance LOD, streaming, brushes |
+| `V12.Voxel.Physics` | `V12.Voxel.Physics` / `Finite.V12.Voxel.Physics` | Optional static chunk colliders for `V12.Voxel` through the engine physics contract |
 | `V12.Basic` | `V12.Basic` / `Finite.V12.Basic` | Gameplay components, systems, building helpers, player seats |
 | `V12.Vehicle` | `V12.Vehicle` / `Finite.V12.Vehicle` | Raycast-suspension vehicles: wheels, tire/surface presets, drivetrains, seats and builders |
 | `V12.Voice` | `V12.Voice` / `Finite.V12.Voice` | Voice pipeline: Opus framing, jitter buffer, packet-loss concealment, gate. No networking, no engine |
-| `V12.Basic/libs/V12.Bindings` | `V12.Bindings` | Contract script bindings for .NET components and hosts (Roslyn-based) |
+| `V12.Basic/libs/V12.Bindings` | `Finite.V12.Bindings` | Contract script bindings for .NET components and hosts (Roslyn-based). Assembly and namespace stay `V12.Bindings` |
 | `V12.Paper` | `V12.Paper` / `Finite.V12.Paper` | Prowl Paper, Origami and Quill UI implementation (optional) |
 | `V12.Runtime` | `V12.Runtime` / `Finite.V12.Runtime` | Renderer-agnostic runtime: simulation tick, input, audio, Paper UI layout and UI/frame capture |
 | `V12.Editor` | `V12.Editor` / `Finite.V12.Editor` | Editor interaction: viewport service, gizmo, inspector (optional) |
 | `V12.Pak` | `V12.Pak` / `Finite.V12.Pak` | `.v12pak` archive loading and packing |
 | `V12.Host` | `V12.Host` / `Finite.V12.Host` | Pak selection, `GameRoot` lifecycle, renderer-agnostic host |
+| `V12.Headless` | `V12.Headless` | Windowless host: `V12.Host` plus `V12.Runtime` with no render pipeline, for dedicated servers and CI |
 | `Nova` | `Nova.Shared` | Godot 4 renderer and frontend |
 | `V12.Monogame` | `V12.Monogame` | MonoGame/Pulsar renderer |
 | `V12Studio` | `Studio.Core`, `Studio.Editor` | Authoring tool and Godot editor host |
@@ -35,14 +37,16 @@ V12 is split into a small renderer-agnostic engine, optional extension packages,
 | `V12.Gravity` | `V12-Engine` | BepuPhysics, `V12.Physics`, Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
 | `V12.Atmosphere` | `V12-Engine` | Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
 | `V12.Voxel` | `V12-Engine` | BepuPhysics, `V12.Physics`, `V12.Gravity`, Godot, MonoGame, Nova, Prowl, V12Studio, `V12.Basic` |
+| `V12.Voxel.Physics` | `V12-Engine`, `V12.Voxel` | BepuPhysics, `V12.Physics`, `V12.Gravity`, `V12.Basic`, Godot, MonoGame, Nova, Prowl, V12Studio |
 | `V12.Basic` | `V12-Engine`, `V12.Physics`, `V12.Gravity` | Godot, MonoGame, Nova, V12Studio |
 | `V12.Vehicle` | `V12-Engine`, `V12.Physics`, `V12.Basic` | `V12.Gravity`, BepuPhysics types, Godot, MonoGame, Nova, Prowl, V12Studio |
 | `V12.Voice` | `System.*`, Concentus | `V12-Engine`, `V12.Audio`, networking, Godot, MonoGame, Nova, Prowl, V12Studio |
-| `V12.Bindings` | `V12-Engine`, `V12.Basic`, Roslyn | Godot, MonoGame, Nova, Prowl, V12Studio |
+| `Finite.V12.Bindings` (`V12.Bindings` assembly) | `V12-Engine`, `V12.Basic`, Roslyn | Godot, MonoGame, Nova, Prowl, V12Studio |
 | `V12.Paper` | `V12-Engine`, Prowl | Godot, MonoGame, Nova, V12Studio |
 | `V12.Runtime` | `V12-Engine`, `V12.Rendering`, `V12.Audio`, `V12.Paper` | Godot, MonoGame, Nova, backend-specific window/presentation code |
 | `V12.Editor` | `V12-Engine` | Godot, MonoGame, Nova (backend specifics) |
 | `V12.Host` | `V12-Engine`, `V12.Rendering`, `V12.Pak` | Godot, MonoGame, Nova, Prowl, backend implementation details |
+| `V12.Headless` | `V12-Engine`, `V12.Host`, `V12.Runtime` | Godot, MonoGame, Nova, Prowl, any platform window or renderer |
 | `Nova` / `V12.Monogame` | `V12-Engine` packet contracts, backend SDK | Editor internals, `V12.Paper` internals, pak selection |
 | `V12Studio` | `V12-Engine`, `V12.Basic`, `V12.Paper`, `V12.Editor`| `Nova` , Backend implementation details |
 
@@ -57,7 +61,8 @@ They are separate things even when one executable contains both.
 initialize/start, world selection and the `GameRoot` lifecycle. A shell owns the
 process, the platform surface, the frame pump and presentation; it assigns an
 `IRenderFramePipeline` to the root. With no pipeline the root simulates without
-drawing, so a game can start with no backend at all.
+drawing, so a game can start with no backend at all. `V12.Headless` is that
+shell: it loads through `V12.Host`, owns no window and installs no pipeline.
 
 A renderer must not resolve or load paks, read `game.json`, pick a world, or
 assemble gameplay services. If a backend needs to know which game is loaded, the
@@ -172,6 +177,7 @@ The render thread never reads the world tree. Snapshot and packet synthesis is t
 | A seat, carrier anchor or other player attachment | `V12.Basic/Player` |
 | A gravity field, gravity source or orbital mechanic | `V12.Gravity` |
 | A voxel field, terrain brush or chunk mesher | `V12.Voxel` |
+| A physics collider for voxel terrain | `V12.Voxel.Physics` (backend contract only, no Bepu reference) |
 | A new gameplay system | `V12.Basic/Systems` or game code |
 | A new UI widget model | `V12-Engine/Components/UI` plus a `UIFrame` mapping |
 | A new Paper widget | `V12.Paper` |

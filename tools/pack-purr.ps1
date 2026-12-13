@@ -38,15 +38,18 @@ if (-not $purrHome) {
     else { $purrHome = Join-Path $env:USERPROFILE ".purr" }
 }
 $purrPackages = if ($Output) { $Output } else { Join-Path $purrHome "packages" }
-$legacyPackages = "D:\V12Packages"
+# Optional legacy feed mirror, off unless V12_LEGACY_PACKAGES is set.
+$legacyPackages = $env:V12_LEGACY_PACKAGES
 
-foreach ($dir in @($purrPackages, $legacyPackages)) {
+$packDirs = @($purrPackages)
+if ($legacyPackages) { $packDirs += $legacyPackages }
+foreach ($dir in $packDirs) {
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 }
 
 Write-Host "V12-Monorepo pack -> v$Version" -ForegroundColor Cyan
 Write-Host "  purr: $purrPackages" -ForegroundColor DarkGray
-if (Test-Path $legacyPackages) { Write-Host "  legacy: $legacyPackages" -ForegroundColor DarkGray }
+if ($legacyPackages -and (Test-Path $legacyPackages)) { Write-Host "  legacy: $legacyPackages" -ForegroundColor DarkGray }
 
 $projects = @(
     @{ Path = "V12-Engine/V12.csproj"; PackageId = "Finite.V12" },
@@ -56,11 +59,14 @@ $projects = @(
     @{ Path = "V12.Voice/V12.Voice.csproj"; PackageId = "Finite.V12.Voice" }
     @{ Path = "V12.Physics/V12.Physics.csproj"; PackageId = "Finite.V12.Physics" }
     @{ Path = "V12.Gravity/V12.Gravity.csproj"; PackageId = "Finite.V12.Gravity" }
+    @{ Path = "V12.Atmosphere/V12.Atmosphere.csproj"; PackageId = "Finite.V12.Atmosphere" }
     @{ Path = "V12.Basic/V12.Basic.csproj"; PackageId = "Finite.V12.Basic" }
     @{ Path = "V12.Vehicle/V12.Vehicle.csproj"; PackageId = "Finite.V12.Vehicle" }
-    @{ Path = "V12.Basic/libs/V12.Bindings/V12.Bindings.csproj"; PackageId = "V12.Bindings" }
+    @{ Path = "V12.Basic/libs/V12.Bindings/V12.Bindings.csproj"; PackageId = "Finite.V12.Bindings" }
     @{ Path = "V12.Voxel/V12.Voxel.csproj"; PackageId = "Finite.V12.Voxel" }
+    @{ Path = "V12.Voxel.Physics/V12.Voxel.Physics.csproj"; PackageId = "Finite.V12.Voxel.Physics" }
     @{ Path = "V12.Skeletal/V12.Skeletal.csproj"; PackageId = "Finite.V12.Skeletal" }
+    @{ Path = "V12.Avatar/V12.Avatar.csproj"; PackageId = "Finite.V12.Avatar" }
     @{ Path = "V12.Paper/V12.Paper.csproj"; PackageId = "Finite.V12.Paper" }
     @{ Path = "V12.Runtime/V12.Runtime.csproj"; PackageId = "Finite.V12.Runtime" }
     @{ Path = "V12.Editor/V12.Editor.csproj"; PackageId = "Finite.V12.Editor" }
@@ -98,7 +104,7 @@ foreach ($p in $projects) {
     if ($LASTEXITCODE -ne 0) { throw "pack failed for $($p.Path)" }
 
     # Mirror to the legacy feed, when present, for consumers still reading that location.
-    if ($purrPackages -ne $legacyPackages -and (Test-Path $legacyPackages)) {
+    if ($legacyPackages -and $purrPackages -ne $legacyPackages -and (Test-Path $legacyPackages)) {
         $nupkg = Get-ChildItem $purrPackages -Filter "$($p.PackageId).$Version.nupkg" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($nupkg) { Copy-Item $nupkg.FullName $legacyPackages -Force; Write-Host "  mirrored to $legacyPackages\$($nupkg.Name)" -ForegroundColor DarkGray }
     }

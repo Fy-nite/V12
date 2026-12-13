@@ -41,11 +41,15 @@ gamepak loaded with `--game` resolves them from the host.
 
 ## Run
 
+From the monorepo root:
+
 ```powershell
-& "C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64_console.exe" `
-  --path "D:\git\V12-Monorepo\NovaV2\NovaV2.Host" `
+$godot = $env:GODOT_EXE
+if (-not $godot) { $godot = $env:GODOT }
+if (-not $godot) { $godot = (Get-Command godot -ErrorAction Stop).Source }
+& $godot --path "NovaV2\NovaV2.Host" `
   --xr-mode off `
-  -- --game "D:\git\V12-Monorepo\V12-Samples\VehicleDemo" --xr 0
+  -- --game "V12-Samples\VehicleDemo" --xr 0
 ```
 
 `--xr-mode off` and `--xr 0` keep a desktop run flat even when a headset is
@@ -88,7 +92,7 @@ throttle/brake, right shoulder or A handbrake, Y seat, D-pad up reset.
 | `VehicleDemoGamepack.cs` | Registers `BasicRegistry` and `VehicleRegistration`, sets earth gravity |
 | `VehicleDemoBootstrap.cs` | Builds the yard once after the world parse |
 | `VehicleDemoScene.cs` | Environment, surfaces, props, player, cars, HUD |
-| `VehicleDemoController.cs` | Seat choice, reset, HUD and the on-foot/driving state |
+| `VehicleDemoController.cs` | Reset, HUD and the on-foot/driving state; seat entry is the package's `VehicleSeatController` |
 | `Scenes/Main.worldml` | The bootstrap element |
 
 The HUD is Paper labels on a screen-space overlay canvas. It shows speed, gear,

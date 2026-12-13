@@ -40,6 +40,12 @@ running and no attack surface.
 
 ## Writing a module
 
+Scaffold one with `vcsdk new module --name MyOverlay`. That generates a class
+library referencing `Finite.V12` from the Purr feed, containing a working
+example module that adds a clickable screen-space button to the live
+`GameRoot` - build it, copy the DLL into a game's `modules/` folder, and
+launch with `--modules`. The shape you are writing by hand is:
+
 ```csharp
 using System;
 using System.Collections.Generic;
@@ -205,7 +211,7 @@ MyMod/
 Build and install:
 
 ```powershell
-vcsdk pack D:\git\MyMod            # produces bin/MyMod.v12pak
+vcsdk pack <path-to-MyMod>          # produces bin/MyMod.v12pak
 copy bin\MyMod.v12pak <game>\mods\
 ```
 

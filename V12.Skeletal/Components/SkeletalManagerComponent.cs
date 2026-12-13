@@ -11,6 +11,23 @@ using V12.Core.UI;
 namespace V12.Skeletal.Components;
 
 /// <summary>
+/// Order in which pose overrides run after the animator samples a frame.
+/// Stages run lowest first: a procedural gait lays the body out, IK reaches for
+/// tracked targets, and a final stage reads the settled pose.
+/// </summary>
+public enum SkeletalPoseStage
+{
+    /// <summary>Procedural pose generation: gait, physics, ragdoll.</summary>
+    Procedural = 0,
+
+    /// <summary>Inverse kinematics layered on the generated pose.</summary>
+    Ik = 100,
+
+    /// <summary>Attachments and probes that must see the final pose.</summary>
+    Final = 200,
+}
+
+/// <summary>
 /// Owns one skeletal asset's rig and playback: bone table, clips, animator and
 /// the sibling <see cref="SkeletalPlayerComponent"/>. The mesh parts are ordinary
 /// scene elements built by <c>ModelImporter</c> and reference this manager; the
@@ -26,6 +43,16 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
     private Matrix4x4[] _inverseBindPoses = Array.Empty<Matrix4x4>();
     private int[] _boneParents = Array.Empty<int>();
     private bool _rebuilding;
+
+    private readonly List<PoseStageEntry> _poseStages = new();
+    private PoseStageEntry[] _poseStageOrder = Array.Empty<PoseStageEntry>();
+    private bool _poseStagesDirty;
+    private int _nextPoseStageOrder;
+
+    private readonly record struct PoseStageEntry(
+        SkeletalPoseStage Stage,
+        int Order,
+        Action<SkeletalManagerComponent> Handler);
 
     public override string Name => "Skeletal Manager";
     public override string Description => "Skeletal rig, clips and animator";
@@ -61,11 +88,57 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
     public ISkeletalAnimator? Animator => _animator;
 
     /// <summary>
-    /// Raised after the animator pose is copied into <see cref="BoneLocals"/> and
-    /// before the frame is captured. IK and other pose overrides write here so
-    /// they survive the next animation sample.
+    /// Delta time of the frame being simulated. Pose stages read it so a
+    /// procedural solver advances once per update, not once per pose copy.
+    /// </summary>
+    public float LastDeltaTime { get; private set; }
+
+    /// <summary>
+    /// Raised after the animator pose and every <see cref="SkeletalPoseStage"/>
+    /// has run, and before the frame is captured. This is the last-chance hook:
+    /// stages have already shaped the pose, so a handler here wins over them.
+    ///
+    /// Most code should register a pose stage instead, so it participates in the
+    /// ordered pipeline rather than depending on subscription order.
     /// </summary>
     public event Action<SkeletalManagerComponent>? PoseUpdated;
+
+    /// <summary>
+    /// Registers a pose override that runs after the animator sample. Handlers
+    /// run in increasing <see cref="SkeletalPoseStage"/> order regardless of the
+    /// order they were added, so IK always sees the procedural pose.
+    /// Registering the same delegate twice is a no-op.
+    /// </summary>
+    public void AddPoseStage(SkeletalPoseStage stage, Action<SkeletalManagerComponent> handler)
+    {
+        if (handler is null)
+            return;
+
+        for (int i = 0; i < _poseStages.Count; i++)
+        {
+            if (ReferenceEquals(_poseStages[i].Handler, handler))
+                return;
+        }
+
+        _poseStages.Add(new PoseStageEntry(stage, _nextPoseStageOrder++, handler));
+        _poseStagesDirty = true;
+    }
+
+    /// <summary>Removes a pose stage added with <see cref="AddPoseStage"/>.</summary>
+    public void RemovePoseStage(Action<SkeletalManagerComponent> handler)
+    {
+        if (handler is null)
+            return;
+
+        for (int i = _poseStages.Count - 1; i >= 0; i--)
+        {
+            if (!ReferenceEquals(_poseStages[i].Handler, handler))
+                continue;
+
+            _poseStages.RemoveAt(i);
+            _poseStagesDirty = true;
+        }
+    }
 
     public SkeletalPlayerComponent? Player { get; set; }
 
@@ -119,6 +192,8 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
 
     public override void Update(float deltaTime)
     {
+        LastDeltaTime = deltaTime;
+
         if (_animator is null)
             return;
 
@@ -265,7 +340,23 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
         for (int i = 0; i < pose.Count; i++)
             _boneLocals[i] = pose[i];
 
+        RunPoseStages();
         PoseUpdated?.Invoke(this);
+    }
+
+    private void RunPoseStages()
+    {
+        if (_poseStagesDirty)
+        {
+            _poseStages.Sort(static (a, b) =>
+                a.Stage != b.Stage ? a.Stage.CompareTo(b.Stage) : a.Order.CompareTo(b.Order));
+            _poseStageOrder = _poseStages.ToArray();
+            _poseStagesDirty = false;
+        }
+
+        PoseStageEntry[] stages = _poseStageOrder;
+        for (int i = 0; i < stages.Length; i++)
+            stages[i].Handler(this);
     }
 
     public override void OnDetach(IWorldElement worldElement)

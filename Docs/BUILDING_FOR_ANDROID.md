@@ -57,8 +57,9 @@ Android exports will not work without it.
 ## 2. Build the game pak
 
 ```powershell
-New-Item -ItemType Directory -Force D:\git\MyGame\build | Out-Null
-vcsdk pack D:\git\MyGame --no-renderer -o D:\git\MyGame\build\MyGame.v12pak
+$game = "<path-to-MyGame>"   # folder containing your game project
+New-Item -ItemType Directory -Force "$game\build" | Out-Null
+vcsdk pack $game --no-renderer -o "$game\build\MyGame.v12pak"
 ```
 
 - `--no-renderer` matters: the Android host is the APK, so copying a desktop
@@ -157,12 +158,17 @@ output path.
 The output directory must already exist. A relative path is resolved against the
 project directory, so absolute paths are less surprising.
 
-```powershell
-$godot = "C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64.exe"
-New-Item -ItemType Directory -Force D:\git\V12-Monorepo\build | Out-Null
+From the monorepo root:
 
-& $godot --headless --path "D:\git\V12-Monorepo\NovaV2\NovaV2.Host" `
-  --export-release "Android" "D:\git\V12-Monorepo\build\MyGame.apk"
+```powershell
+$godot = $env:GODOT_EXE
+if (-not $godot) { $godot = $env:GODOT }
+if (-not $godot) { $godot = (Get-Command godot -ErrorAction Stop).Source }
+$repo = (Get-Location).Path
+New-Item -ItemType Directory -Force "$repo\build" | Out-Null
+
+& $godot --headless --path "$repo\NovaV2\NovaV2.Host" `
+  --export-release "Android" "$repo\build\MyGame.apk"
 ```
 
 - Use `--export-debug` for a debug-signed build.
@@ -172,10 +178,10 @@ New-Item -ItemType Directory -Force D:\git\V12-Monorepo\build | Out-Null
   folder), install it in the same command:
 
 ```powershell
-# $godot is the path set in the previous block
-& $godot --headless --path "D:\git\V12-Monorepo\NovaV2\NovaV2.Host" `
+# $godot and $repo are set in the previous block
+& $godot --headless --path "$repo\NovaV2\NovaV2.Host" `
   --install-android-build-template `
-  --export-release "Android" "D:\git\V12-Monorepo\build\MyGame.apk"
+  --export-release "Android" "$repo\build\MyGame.apk"
 ```
 
 ### What the export includes
@@ -190,7 +196,7 @@ from the preset.
 
 ```powershell
 adb devices
-adb install -r D:\git\V12-Monorepo\build\MyGame.apk
+adb install -r build\MyGame.apk   # from the monorepo root
 ```
 
 Launch from the device, then watch the log:
@@ -320,10 +326,14 @@ enter VR later.
 From a source run, `res://` is the project folder, so the same streamed
 extraction runs on desktop:
 
+From the monorepo root:
+
 ```powershell
-$godot = "C:\Users\charlie\Desktop\Godot_v4.8-beta3_mono_win64\Godot_v4.8-beta3_mono_win64.exe"
-Copy-Item D:\git\MyGame\build\MyGame.v12pak D:\git\V12-Monorepo\NovaV2\NovaV2.Host\
-& $godot --path "D:\git\V12-Monorepo\NovaV2\NovaV2.Host" --xr-mode off -- --xr off
+$godot = $env:GODOT_EXE
+if (-not $godot) { $godot = $env:GODOT }
+if (-not $godot) { $godot = (Get-Command godot -ErrorAction Stop).Source }
+Copy-Item "<path-to-MyGame>\build\MyGame.v12pak" "NovaV2\NovaV2.Host\"
+& $godot --path "NovaV2\NovaV2.Host" --xr-mode off -- --xr off
 ```
 
 You should see `Using embedded pak: res://MyGame.v12pak` and the extraction
@@ -336,7 +346,7 @@ packed by accident.
 then:
 
 ```powershell
-vcsdk serve D:\git\MyGame --reload --package com.finite.mygame
+vcsdk serve <path-to-MyGame> --reload --package com.finite.mygame
 ```
 
 On every successful build it pushes `bin/MyGame.v12pak` to
@@ -423,6 +433,43 @@ throwaway value. The forward survives an app relaunch, which is what
 A release export has no probe at all. If you want one in a release build for
 performance work, build the host with `V12EmbedMcpProbe=true` (as an MSBuild
 property or an environment variable before launching Godot).
+
+## V12 Studio on Android
+
+The editor is a normal pak, so the same NovaV2 host runs it flat. Build it in
+the editor repo, then let the monorepo script stage it:
+
+```powershell
+# in your V12Studio-Editor checkout
+vcsdk pack -r novav2 -c Release
+
+# in the monorepo root (defaults resolve the editor pak from the sibling
+# V12Studio-Editor checkout; override with -Pak/-Out or $env:V12STUDIO_EDITOR_ROOT)
+.\tools\pack-editor-android.ps1
+
+adb install -r <path-to-V12Studio-Editor>\build\V12Studio-Editor-android-debug.apk
+```
+
+`pack-editor-android.ps1`:
+
+- stages `V12Studio-Editor.v12pak` and a matching `game.json` in the host's
+  `gamepaks/`;
+- patches both Android presets (the runnable `Android` target maps to `Quest`)
+  to a flat build with package id `ovh.finite.v12studio`;
+- clears the Gradle gamepak staging folders, because an old
+  `PhysicsPlayground.v12pak` there otherwise wins over the editor;
+- exports and verifies that the APK really contains the editor pak; and
+- restores the host's gamepaks and preset afterwards.
+
+Add `-Release` for a release export (supply the release keystore first), and
+`-KeepHostSetup` while debugging a launch.
+
+On Android the launcher's **New project** and project folder browser use
+app-private storage, so creating a project needs no storage permission.
+**Build & Run** is hidden because the desktop build shells out to `vcsdk`;
+Play/Pause/Stop still work. Tapping a text field opens the on-screen keyboard
+automatically, and **View > On-Screen Keyboard** toggles it manually. A
+Bluetooth/USB pad uses the same LB/RB wheels and sticks as the desktop editor.
 
 ## 14. Not covered yet
 

@@ -62,9 +62,11 @@
     <V12AtmosphereProject>$(V12MonorepoRoot)V12.Atmosphere/V12.Atmosphere.csproj</V12AtmosphereProject>
     <V12VehicleProject>$(V12MonorepoRoot)V12.Vehicle/V12.Vehicle.csproj</V12VehicleProject>
     <V12VoxelProject>$(V12MonorepoRoot)V12.Voxel/V12.Voxel.csproj</V12VoxelProject>
+    <V12VoxelPhysicsProject>$(V12MonorepoRoot)V12.Voxel.Physics/V12.Voxel.Physics.csproj</V12VoxelPhysicsProject>
     <V12SkeletalProject>$(V12MonorepoRoot)V12.Skeletal/V12.Skeletal.csproj</V12SkeletalProject>
     <V12PakProject>$(V12MonorepoRoot)V12.Pak/V12.Pak.csproj</V12PakProject>
     <V12HostProject>$(V12MonorepoRoot)V12.Host/V12.Host.csproj</V12HostProject>
+    <V12HeadlessProject>$(V12MonorepoRoot)V12.Headless/V12.Headless.csproj</V12HeadlessProject>
     <V12PaperProject>$(V12MonorepoRoot)V12.Paper/V12.Paper.csproj</V12PaperProject>
     <V12RuntimeProject>$(V12MonorepoRoot)V12.Runtime/V12.Runtime.csproj</V12RuntimeProject>
     <V12EditorProject>$(V12MonorepoRoot)V12.Editor/V12.Editor.csproj</V12EditorProject>

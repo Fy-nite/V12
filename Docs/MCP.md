@@ -150,7 +150,7 @@ OpenCode (`opencode.jsonc`):
     "servers": {
       "v12": {
         "type": "local",
-        "command": ["dotnet", "D:/git/V12-Monorepo/V12.MCP/bin/Debug/net10.0/V12.MCP.dll"],
+        "command": ["dotnet", "<path-to-checkout>/V12.MCP/bin/Debug/net10.0/V12.MCP.dll"],
         "environment": {
           "V12_MCP_URL": "http://127.0.0.1:7420"
         }

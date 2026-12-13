@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<World name="XRWhiteboard">
+	<Element name="Environment">
+		<Component type="EnvironmentComponent" Mode="SolidColor" SkyR="0.08" SkyG="0.09" SkyB="0.12" AmbientR="0.30" AmbientG="0.32" AmbientB="0.38" AmbientEnergy="1" ShadowsEnabled="True" ShadowDistance="20" ShadowBias="2" ShadowNormalBias="1" ShadowOpacity="1" />
+	</Element>
+
+	<Element name="Sun">
+		<LocalTransform>
+			<Position>0,5,3</Position>
+			<Rotation>-42,-30,0</Rotation>
+		</LocalTransform>
+		<Component type="GenericLightComponent" Type="Directional" Energy="1.1" ColorR="1" ColorG="0.96" ColorB="0.9" Range="40" Angle="45" SpotSoftness="0.5" ShadowEnabled="True" />
+	</Element>
+
+	<Element name="Ground">
+		<LocalTransform>
+			<Position>0,-0.1,0</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="10" Height="0.2" Depth="10" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.17" G="0.18" B="0.21" A="1" Roughness="0.95" />
+	</Element>
+
+	<Element name="BackWall">
+		<LocalTransform>
+			<Position>0,1.8,-2.35</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="7" Height="3.6" Depth="0.2" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.22" G="0.23" B="0.27" A="1" Roughness="0.9" />
+	</Element>
+
+	<!-- The frame sits behind the board so the screen is the front face. -->
+	<Element name="BoardFrame">
+		<LocalTransform>
+			<Position>0,1.55,-2.08</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="3.82" Height="2.22" Depth="0.08" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" R="0.10" G="0.11" B="0.13" A="1" Roughness="0.6" />
+	</Element>
+
+	<!-- The board surface: render texture on the front face. -->
+	<Element name="Board">
+		<LocalTransform>
+			<Position>0,1.55,-1.99</Position>
+		</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="3.6" Height="2.0" Depth="0.06" />
+		<Component type="MeshRenderer" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" TextureUrl="v12://RenderTextures/whiteboard" Unlit="True" Uv1ScaleY="-1" Uv1OffsetY="1" Roughness="1" />
+		<Component type="RenderTextureComponent" TextureName="whiteboard" Width="1600" Height="900" Format="Rgba8Srgb" ColorSpace="Srgb" />
+		<Component type="WhiteboardBoardComponent"
+		           TextureName="whiteboard"
+		           StrokesRootName="Strokes"
+		           WorldWidth="3.6"
+		           WorldHeight="2.0"
+		           BrushWidth="0.009"
+		           SavePath="whiteboard.worldml" />
+
+		<Element name="Strokes" />
+	</Element>
+
+	<Element name="Player">
+		<LocalTransform>
+			<Position>0,0,0.2</Position>
+		</LocalTransform>
+		<Component type="NonPersistentComponent" />
+		<Component type="PlayerRigComponent" AutoInput="True" Walk="True" PhysicsBody="False" MoveSpeed="2.2" LookSpeed="1.8" />
+		<!-- CaptureToggle is off: the pointer has to stay free for drawing. -->
+		<Component type="PlayerViewRigComponent" EyeHeight="1.55" FloorOffset="0" CaptureToggle="False" HideHandsOnDesktop="True" />
+		<Component type="PenInputComponent" Smoothing="0.2" PressureExponent="1" DeadZone="0.01" />
+		<Component type="WhiteboardControllerComponent" />
+
+		<Element name="DesktopCamera">
+			<LocalTransform>
+				<Position>0,1.55,0</Position>
+			</LocalTransform>
+			<Component type="CameraComponent" Projection="Perspective" Fov="48" NearClip="0.05" FarClip="100" IsCurrent="True" />
+		</Element>
+
+		<Element name="XRRig">
+			<Component type="XRRootComponent" />
+
+			<Element name="Head">
+				<Component type="XRHeadComponent" />
+			</Element>
+
+			<Element name="LeftHand">
+				<Component type="XRHandComponent" Side="Left" />
+				<Component type="MeshComponent" Shape="Box" Width="0.07" Height="0.07" Depth="0.13" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.30" G="0.62" B="0.95" A="1" Metallic="0.2" Roughness="0.4" />
+			</Element>
+
+			<Element name="RightHand">
+				<Component type="XRHandComponent" Side="Right" />
+				<Component type="MeshComponent" Shape="Box" Width="0.07" Height="0.07" Depth="0.13" />
+				<Component type="MeshRenderer" MeshTargetName="Mesh" />
+				<Component type="MaterialComponent" R="0.95" G="0.42" B="0.30" A="1" Metallic="0.2" Roughness="0.4" />
+			</Element>
+		</Element>
+	</Element>
+</World>

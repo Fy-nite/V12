@@ -23,6 +23,14 @@ namespace V12.Atmosphere
         public override string Name => "Environment Probe";
         public override string Description => "Reads the environment sample at this element";
 
+        /// <summary>
+        /// The probe is a read-only sensor: a HUD on a client must sample the
+        /// world the client renders, even though the client does not simulate the
+        /// player body. Every peer ticks it.
+        /// </summary>
+        public override ComponentSimulationScope SimulationScope
+            => ComponentSimulationScope.Everywhere;
+
         public bool Enabled { get => _enabled; set => SetSync(ref _enabled, value); }
 
         /// <summary>Log the sample at this interval; 0 disables logging.</summary>
@@ -46,8 +54,11 @@ namespace V12.Atmosphere
         public override void OnAttach(IWorldElement worldElement)
         {
             base.OnAttach(worldElement);
-            EnvironmentService.Ensure();
-            Sample = Read();
+
+            // A world can be parsed before a GameRoot exists (tooling, a unit
+            // test). Keep the default sample instead of throwing from attach.
+            if (GameRoot.Instance != null)
+                Sample = Read();
         }
 
         public override void Update(float deltaTime)
@@ -66,7 +77,9 @@ namespace V12.Atmosphere
 
         private EnvironmentSample Read()
         {
-            if (Owner == null) return EnvironmentSample.DefaultAir;
+            if (Owner == null || GameRoot.Instance == null)
+                return EnvironmentSample.DefaultAir;
+
             var m = Owner.WorldTransform;
             var point = new Vector3(m.M41, m.M42, m.M43);
             return EnvironmentService.Ensure().Sample(point);

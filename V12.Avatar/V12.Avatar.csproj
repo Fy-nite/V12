@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>Finite.V12.Avatar</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Charlie-san; Finite</Authors>
+    <Description>Modular, data-driven avatars for V12: part libraries, proportion sliders, bone-anchored assembly and reach-limited arm IK</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Part attachment rides the skeletal module's bone attachment; model
+         import lives in the engine. -->
+    <ProjectReference Include="$(V12EngineProject)" />
+    <ProjectReference Include="$(V12SkeletalProject)" />
+  </ItemGroup>
+
+</Project>

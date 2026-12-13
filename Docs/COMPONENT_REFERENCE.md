@@ -1,6 +1,6 @@
 # Component reference
 
-> Last updated: 2026-11-30
+> Last updated: 2026-12-13
 >
 > WorldML is the authoring surface while there is no GUI editor. This page lists
 > the components a scene can attach, their WorldML type names, the properties
@@ -18,6 +18,7 @@
 - [Rendering](#rendering)
 - [Lighting and environment](#lighting-and-environment)
 - [Physics](#physics)
+- [Input](#input)
 - [Player](#player)
 - [Tools](#tools)
 - [Variables](#variables)
@@ -263,7 +264,7 @@ type does not end in `Component`, so write `type=`.
 | `Projection` | enum | `Perspective` | `Perspective`, `Orthographic` |
 | `Fov` | float | `75` | Vertical field of view, degrees; clamped `1..179` |
 | `NearClip` | float | `0.05` | |
-| `FarClip` | float | `1000` | |
+| `FarClip` | float | `1000` | Keep `FarClip / NearClip` below roughly 8.4 million (2^23). Godot's float32 projection folds the far plane to a zero normal above that, and the light culler logs `create_frustum_points` errors every frame. |
 | `OrthoSize` | float | `5` | Orthographic half-height |
 | `IsCurrent` | bool | `False` | The active view uses this camera |
 | `RotX`, `RotY`, `RotZ` | float | `0` | Legacy initial rotation, degrees |
@@ -280,6 +281,34 @@ Per-element render routing.
 |---|---|---|---|
 | `LayerMask` | uint | `RenderLayers.Default` | Views whose mask matches draw the element |
 | `ViewId` | long | `0` | `0` renders in every matching view |
+
+### `LocalViewOverrideComponent`
+
+Hides chosen elements for this peer's view only. The elements stay visible on
+other peers: only the local `Element.Active` state changes, and `Active` is not
+replicated. Attach it to a player body to hide the head for a first-person
+camera, or to a skinned model part element to drop just that part.
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `Enabled` | bool | `True` | Turn the override off without removing the component |
+| `Targets` | string | empty | Element names or paths hidden for this peer always; separate with `;` or `,` |
+| `XrTargets` | string | empty | Extra names or paths hidden only while an XR tracking service is registered |
+| `OnlyForLocalOwner` | bool | `True` | Apply only on the peer that simulates the owner element or an ancestor. `False` applies on every peer locally |
+
+Targets may be a plain name (`Head`, searched under the owner), an exact path
+(`XRRig/Head`), a parent path (`../Avatar_1005/Head`), or a world-root path
+(`/Avatar_1005/Head`). Ownership is assigned to the body root, so attaching the
+component directly to a child part still resolves the avatar that owns it.
+For skinned characters, the head must be its own element/part; the component
+hides elements, not vertices inside one mesh.
+
+```xml
+<Component type="LocalViewOverrideComponent"
+           Targets="Head"
+           XrTargets="LeftHand;RightHand"
+           OnlyForLocalOwner="True" />
+```
 
 ### `RenderViewComponent`
 
@@ -410,6 +439,31 @@ Local volumetric fog volume.
 If an element with a `PhysicsBodyComponent` has no collider, the physics system
 creates a `Box` of `1 x 2 x 1`. Author the collider you mean.
 
+`Custom` is the mesh collider: collision comes from the triangles of the
+mesh on the same element (`StaticMesh` model part, custom `MeshComponent`,
+or any other mesh renderable), baked at the element's world scale, with the
+body posed from the element's world transform. Width/Height/Depth are then
+only the fallback size (and the box-inertia size) — `AddMeshCollider` /
+`ColliderComponent.ForMesh` set them from the mesh bounds. In WorldML this
+is `<Component type="ColliderComponent" Shape="Custom" ... />` on the part
+element; `ModelImporter`'s `AddMeshColliders` import option authors it for
+every static part.
+
+### `MeshColliderComponent`
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `IsTrigger` | bool | `False` | Overlap only; no collision response |
+| `IncludeDescendants` | bool | `True` | Also search children for a mesh when this element has none |
+
+Grabbing variant of the mesh collider above: it uses the first mesh with
+triangles it finds on its element (components in order), then depth-first
+in descendants when `IncludeDescendants` is set — attach it to an imported
+model's root and it collides with the first part mesh, with the relative
+transform baked in. Takes precedence over `ColliderComponent` shape on the
+same element; falls back to that shape when no mesh is found. Only the
+first mesh is used — one per part for multi-part collision.
+
 ### `PhysicsBodyComponent`
 
 | Attribute | Type | Default | Notes |
@@ -452,6 +506,30 @@ Keeps a large world's float bubble centred on an anchor.
 | `Anchor` | element | owner | Runtime; set in code |
 | `Threshold` | float | `2000` | Local distance that triggers a re-centre |
 | `Enabled` | bool | `True` | |
+
+## Input
+
+### `PenInputComponent`
+
+Pen-tablet pressure, tilt and eraser state with a tunable pressure response.
+Reads the host pointer snapshot; the component does not capture input itself.
+A mouse or touch reports pressure 1, so the same gameplay path works without a
+tablet.
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `UsePenPressure` | bool | `True` | Off reports pressure 1 for every pointer |
+| `PressureMin` | float | `0` | Raw pressure that maps to 0 |
+| `PressureMax` | float | `1` | Raw pressure that maps to 1 |
+| `PressureExponent` | float | `1` | Gamma after the min/max remap; below 1 is softer |
+| `DeadZone` | float | `0.01` | Raw pressure below this reads as 0 |
+| `Smoothing` | float | `0.25` | 0 is instant, 1 is very smooth; frame-rate independent |
+
+Read-only at runtime: `Pressure`, `RawPressure`, `Tilt`, `Pointer`,
+`PointerNormalized`, `IsPen`, `IsTouch`, `IsInverted`, `TipDown`, `BarrelDown`.
+NovaV2 maps Godot's `InputEventMouseMotion.Pressure`, `Tilt` and `PenInverted`.
+If a tablet reports a constant pressure of 1, check the vendor driver's
+Windows Ink / pen mode; mouse mode does not carry pressure.
 
 ## Player
 
@@ -579,17 +657,19 @@ parented.
 
 ### Legacy movers
 
-`PlayerMotorComponent` and `LocomotionComponent` share
-`ExclusiveGroup = "PlayerMotion"` with `PlayerRigComponent`, so a scene that
-stacks them fails at load. `PlayerComponent`, `DesktopPlayerComponent` and
-`VRPlayerComponent` are older unified controllers; do not add them beside the rig
-either, even though the group does not enforce it.
+`LocomotionComponent` shares `ExclusiveGroup = "PlayerMotion"` with
+`PlayerRigComponent`, so a scene that stacks them fails at load.
+`PlayerMotorComponent` has been removed; the rig plus the view rig replaces it.
+
+`PlayerComponent`, `DesktopPlayerComponent` and `VRPlayerComponent` are older
+unified controllers. They still exist for the samples that use them, but new
+scenes should author the player tree instead, and they are staged for removal
+once the pickup and button aim ray moves onto the rig.
 
 | Type | Key fields | Notes |
 |---|---|---|
-| `PlayerMotorComponent` | `MoveSpeed=4.2`, `SprintMultiplier=1.55`, `JumpSpeed=5.2`, `MouseSensitivity=0.0024`, `KeyLookSpeed=1.8`, `StickLookSpeed=2`, `TurnSpeed=2.4`, `TurnDeadzone=0.22`, `EyeHeight=1.6`, `BodyCenterHeight=0.9`, `FallResetHeight=-8`, `Attack=0.22`, `Decay=0.18`, `Sustain=0.75`, `Release=0.28`, `BodyElementName=PlayerBody`, `DesktopCameraName=DesktopCamera` | ADSR speed envelope; desktop and XR |
 | `LocomotionComponent` | `Velocity`, `IsGrounded`, `MoveSpeed=2`, `JumpStrength=3`, `Gravity=9.8`, `CanJump=True`, `Acceleration=0`, `UseExternalVelocity=False` | Legacy velocity state |
-| `PlayerComponent` | `IsLocalControlled=True`, `PreferredInputMethod=Auto`, `MoveSpeed=4`, `SprintMultiplier=1.9`, `JumpStrength=6`, `LookSensitivity=1.2`, `CanJump=True`, `IsFlying=False`, `FlySpeed=8` | Older unified controller |
+| `PlayerComponent` | `IsLocalControlled=True`, `PreferredInputMethod=Auto`, `MoveSpeed=4`, `SprintMultiplier=1.9`, `JumpStrength=6`, `LookSensitivity=1.2`, `CanJump=True`, `IsFlying=False`, `FlySpeed=8` | Older unified controller; staged for removal |
 | `DesktopPlayerComponent` | `IsLocalControlled=True`, `MoveSpeed=4`, `SprintMultiplier=1.9`, `JumpStrength=6`, `LookSensitivity=1.2`, `CanJump=True` | Desktop-only settings |
 | `VRPlayerComponent` | `IsLocalControlled=True`, `MoveSpeed=4`, `SprintMultiplier=1.9`, `JumpStrength=6`, `LookSensitivity=1.2`, `CanJump=True`, `EnableHandTracking=True`, `VRMoveSpeed=3`, `VRSmoothLocomotion=True` | VR-only settings |
 
@@ -1162,6 +1242,71 @@ Marker. The listener pose is the owner's world transform. No fields.
 | `Mix` | float | `0.25` | `0..1` |
 | `ParameterName` | string | `""` | Optional effect parameter |
 | `ParameterValue` | float | `0` | |
+
+### `ManagedAudioSourceComponent`
+
+Abstract base for a C#-rendered source in the managed DSP graph. Derive from it
+in a project script and override `OnRender`; it is not added directly. See
+[`MANAGED_AUDIO.md`](MANAGED_AUDIO.md).
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `Bus` | string | `"Sfx"` | Native bus name; `Master` or empty routes to the master |
+| `Gain` | float | `1` | `0..1`, applied after the source chain |
+| `Pan` | float | `0` | `-1..1`, equal-power |
+| `Autoplay` | bool | `False` | Starts on the first component update |
+
+`PeakLeft` / `PeakRight` are runtime meters and are not saved.
+
+### `ManagedOscillatorComponent`
+
+Procedural managed source. It inherits the managed source fields above, with
+`Autoplay` defaulting to `True`.
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `Waveform` | enum | `Sine` | `Sine`, `Square`, `Saw`, `Triangle`, `Noise` |
+| `Frequency` | float | `220` | `1..20000` Hz |
+| `Amplitude` | float | `0.25` | `0..1` |
+
+### `ManagedAudioEffectChainComponent`
+
+Composite chain for a managed source or a managed bus. Child elements carrying a
+`ManagedAudioEffectComponent` become nodes in hierarchy order; a child element
+with another enabled chain nests recursively.
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `Target` | enum | `Source` | `Source`, `Bus` |
+| `BusName` | string | `""` | Required when `Target = Bus` |
+| `Enabled` | bool | `True` | A disabled chain contributes no nodes |
+
+### `ManagedAudioEffectComponent`
+
+One C# effect definition inside a chain. Changing `EffectId` resets the parameter
+lists to that effect's defaults. Built-in ids: `gain`, `tremolo`, `lowpass`,
+`delay`, `reverb`.
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `EffectId` | string | `"reverb"` | Registered id, including project script effects |
+| `Enabled` | bool | `True` | Bypasses this node |
+| `Mix` | float | `1` | `0..1`; chain blends dry input with the effect's wet output |
+| `ParameterNames` | `List<string>` | effect defaults | Applied by name |
+| `ParameterValues` | `List<float>` | effect defaults | Parallel to `ParameterNames` |
+
+```xml
+<Element name="Tone">
+  <Component type="ManagedOscillatorComponent" Bus="Sfx" Frequency="220" />
+  <Component type="ManagedAudioEffectChainComponent" Target="Source" />
+  <Element name="Reverb">
+    <Component type="ManagedAudioEffectComponent" EffectId="reverb" Mix="0.4">
+      <ParameterNames>RoomSize,Damping</ParameterNames>
+      <ParameterValues>0.6,0.5</ParameterValues>
+    </Component>
+  </Element>
+</Element>
+```
 
 ### `AudioPlaylistComponent`
 

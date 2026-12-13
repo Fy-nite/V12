@@ -21,6 +21,14 @@ public sealed class VoxelField
     private readonly int _octaves;
     private readonly int _seed;
 
+    /// <summary>
+    /// Baked surface when the planet authored one; null means the procedural
+    /// noise below is the surface. Every density, gradient, brush, raycast and
+    /// LOD bound reads through it, so a baked planet is the same code path with a
+    /// different height function.
+    /// </summary>
+    private readonly IPlanetSurface? _surface;
+
     public VoxelField(VoxelPlanetSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -31,15 +39,40 @@ public sealed class VoxelField
         _frequency = settings.NoiseFrequency;
         _octaves = settings.NoiseOctaves;
         _seed = settings.Seed;
+        _surface = settings.Surface;
     }
 
-    public float Radius => _radius;
+    /// <summary>Nominal surface radius: the baked mean when one is loaded.</summary>
+    public float Radius => _surface?.MeanRadius ?? _radius;
+
+    /// <summary>True when the surface comes from baked maps rather than noise.</summary>
+    public bool HasBakedSurface => _surface is not null;
 
     /// <summary>Signed distance to the base surface, in metres.</summary>
     public float SampleBase(Vector3 planetLocal)
+        => SampleBase(planetLocal, 0f);
+
+    /// <summary>
+    /// Signed distance sampled for a chunk whose lattice spacing is
+    /// <paramref name="sampleSpacing"/> metres. Octaves shorter than the lattice
+    /// can resolve are faded out, so a coarse LOD reads as a smooth version of
+    /// the fine surface instead of aliasing into spikes. The lowest octave is
+    /// always kept: it carries the planet's large-scale shape, and losing it
+    /// would make the far LOD a different planet. A baked surface gets the same
+    /// treatment through its mip chain.
+    /// </summary>
+    public float SampleBase(Vector3 planetLocal, float sampleSpacing)
     {
-        float noise = _amplitude > 0f ? FractalNoise(planetLocal) * _amplitude : 0f;
-        return planetLocal.Length() - (_radius + noise);
+        float distance = planetLocal.Length();
+
+        if (_surface is { } surface)
+        {
+            var direction = distance > 1e-6f ? planetLocal / distance : Vector3.UnitY;
+            return distance - surface.SampleRadius(direction, sampleSpacing);
+        }
+
+        float noise = _amplitude > 0f ? FractalNoise(planetLocal, sampleSpacing) * _amplitude : 0f;
+        return distance - (_radius + noise);
     }
 
     /// <summary>Analytic gradient of the base field, pointing outward.</summary>
@@ -58,7 +91,7 @@ public sealed class VoxelField
 
     // ── Value noise ─────────────────────────────────────────────────────────
 
-    private float FractalNoise(Vector3 p)
+    private float FractalNoise(Vector3 p, float sampleSpacing)
     {
         float total = 0f;
         float amplitude = 1f;
@@ -67,8 +100,22 @@ public sealed class VoxelField
 
         for (int octave = 0; octave < _octaves; octave++)
         {
-            total += ValueNoise(p * scale, _seed + octave * 1013) * amplitude;
-            normaliser += amplitude;
+            // Keep the base shape at every LOD; fade the finer octaves once the
+            // lattice can no longer represent them (four samples per wavelength
+            // is the conservative end of Nyquist).
+            float keep = 1f;
+            if (octave > 0 && sampleSpacing > 0f)
+            {
+                float wavelength = 1f / MathF.Max(1e-6f, scale);
+                keep = Math.Clamp(wavelength / (4f * sampleSpacing), 0f, 1f);
+            }
+
+            if (keep > 0f)
+            {
+                total += ValueNoise(p * scale, _seed + octave * 1013) * amplitude * keep;
+                normaliser += amplitude * keep;
+            }
+
             amplitude *= 0.5f;
             scale *= 2.03f; // slightly off 2 so octaves do not line up on a grid
         }

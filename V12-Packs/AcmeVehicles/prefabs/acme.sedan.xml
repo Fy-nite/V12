@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<World name="acme.sedan">
+	<Element name="Sedan">
+	<Component type="ColliderComponent" Shape="Box" Width="1.9" Height="1.2" Depth="4.4" IsTrigger="False" />
+	<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" GroundProbeDistance="0" ContinuousKinematicMotion="False" SyncLocomotionVelocity="True" LockRotation="False" BodyMass="0" />
+	<Component type="RigidBodyComponent" Mass="1350" GravityScale="1" LinearDamping="0.004" AngularDamping="0.06" IsKinematic="False" CanSleep="False" />
+	<Component type="VehicleComponent" TirePreset="street" SurfacePreset="asphalt" TransmissionPreset="street5" MaxSteerAngle="34" HighSpeedSteerAngle="12" SteerSpeedReference="30" SteerRate="240" Downforce="0" Drag="0.32" AntiRollStiffness="9000" RequiresDriver="True" BrakeWhenEmpty="True" DriverSeatName="DriverSeat" DesktopInput="True" NullInput="False" />
+		<Element name="Floor">
+			<LocalTransform>
+				<Position>0,-0.456,0</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.748" Height="0.12" Depth="4.048" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.234" G="0.312" B="0.234" A="1" Metallic="0.1" Roughness="0.72" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="Hood">
+			<LocalTransform>
+				<Position>0,0.192,-1.408</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.786" Height="0.24" Depth="1.496" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.3" G="0.4" B="0.3" A="1" Metallic="0.18" Roughness="0.52" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="Trunk">
+			<LocalTransform>
+				<Position>0,0.168,1.628</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.786" Height="0.216" Depth="0.968" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.276" G="0.368" B="0.276" A="1" Metallic="0.18" Roughness="0.52" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="SideL">
+			<LocalTransform>
+				<Position>-0.95,-0.12,0.088</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="0.1" Height="0.36" Depth="3.168" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.216" G="0.288" B="0.216" A="1" Metallic="0.15" Roughness="0.58" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="SideR">
+			<LocalTransform>
+				<Position>0.95,-0.12,0.088</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="0.1" Height="0.36" Depth="3.168" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.216" G="0.288" B="0.216" A="1" Metallic="0.15" Roughness="0.58" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="Dashboard">
+			<LocalTransform>
+				<Position>0,-0.024,-0.528</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.558" Height="0.168" Depth="0.1" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.144" G="0.192" B="0.144" A="1" Metallic="0.05" Roughness="0.82" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="DriverSeatBack">
+			<LocalTransform>
+				<Position>0,-0.096,0.36</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="0.57" Height="0.432" Depth="0.14" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.1" G="0.095" B="0.085" A="1" Metallic="0" Roughness="0.88" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="Headlights">
+			<LocalTransform>
+				<Position>0,-0.12,-2.23</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.102" Height="0.075" Depth="0.055" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="1" EmissionG="0.86" EmissionB="0.54" EmissionEnergy="1.4" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="1" G="0.86" B="0.54" A="1" Metallic="0" Roughness="1" Unlit="True" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="TailLights">
+			<LocalTransform>
+				<Position>0,-0.12,2.23</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="MeshComponent" Shape="Box" Width="1.102" Height="0.07" Depth="0.05" />
+		<Component type="MeshRendererComponent" MeshTargetName="Mesh" />
+		<Component type="MaterialComponent" EmissionR="0.86" EmissionG="0.12" EmissionB="0.08" EmissionEnergy="0.9" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.86" G="0.12" B="0.08" A="1" Metallic="0" Roughness="1" Unlit="True" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="WheelFL">
+			<LocalTransform>
+				<Position>-0.78,-0.95,-1.325</Position>
+				<Rotation>0,0,90</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="True" Axle="0" DriveShare="0" BrakeShare="0.3" Handbrake="False" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+			<Mount>
+				<Value X="-0.78" Y="-0.57" Z="-1.325" />
+			</Mount>
+		</Component>
+		<Component type="CylinderMesh" name="WheelFLTire" Radius="0.34" Height="0.24" Slices="24" />
+		<Component type="MeshRendererComponent" MeshTargetName="WheelFLTire" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.095" G="0.095" B="0.1" A="1" Metallic="0" Roughness="0.92" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="WheelFR">
+			<LocalTransform>
+				<Position>0.78,-0.95,-1.325</Position>
+				<Rotation>0,0,90</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="True" Axle="0" DriveShare="0" BrakeShare="0.3" Handbrake="False" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+			<Mount>
+				<Value X="0.78" Y="-0.57" Z="-1.325" />
+			</Mount>
+		</Component>
+		<Component type="CylinderMesh" name="WheelFRTire" Radius="0.34" Height="0.24" Slices="24" />
+		<Component type="MeshRendererComponent" MeshTargetName="WheelFRTire" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.095" G="0.095" B="0.1" A="1" Metallic="0" Roughness="0.92" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="WheelRL">
+			<LocalTransform>
+				<Position>-0.78,-0.95,1.325</Position>
+				<Rotation>0,0,90</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="False" Axle="1" DriveShare="0.5" BrakeShare="0.2" Handbrake="True" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+			<Mount>
+				<Value X="-0.78" Y="-0.57" Z="1.325" />
+			</Mount>
+		</Component>
+		<Component type="CylinderMesh" name="WheelRLTire" Radius="0.34" Height="0.24" Slices="24" />
+		<Component type="MeshRendererComponent" MeshTargetName="WheelRLTire" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.095" G="0.095" B="0.1" A="1" Metallic="0" Roughness="0.92" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="WheelRR">
+			<LocalTransform>
+				<Position>0.78,-0.95,1.325</Position>
+				<Rotation>0,0,90</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="False" Axle="1" DriveShare="0.5" BrakeShare="0.2" Handbrake="True" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+			<Mount>
+				<Value X="0.78" Y="-0.57" Z="1.325" />
+			</Mount>
+		</Component>
+		<Component type="CylinderMesh" name="WheelRRTire" Radius="0.34" Height="0.24" Slices="24" />
+		<Component type="MeshRendererComponent" MeshTargetName="WheelRRTire" />
+		<Component type="MaterialComponent" EmissionR="0" EmissionG="0" EmissionB="0" EmissionEnergy="1" NormalScale="1" AlphaCutoff="0.5" DoubleSided="False" Triplanar="False" TriplanarWorld="False" TriplanarSharpness="1" UvSet="0" R="0.095" G="0.095" B="0.1" A="1" Metallic="0" Roughness="0.92" Unlit="False" NoDepthTest="False" Uv1OffsetX="0" Uv1OffsetY="0" Uv1ScaleX="1" Uv1ScaleY="1" />
+		</Element>
+		<Element name="DriverSeat">
+			<LocalTransform>
+				<Position>0,-0.753,0.12</Position>
+				<Rotation>0,0,0</Rotation>
+				<Scale>1,1,1</Scale>
+			</LocalTransform>
+		<Component type="SeatComponent" RiderHeight="0.45" RiderForward="0" RiderLateral="0" ExitSideOffset="1.9" ExitBackOffset="-0.25" ViewYawLimit="2.3" />
+		</Element>
+	</Element>
+</World>

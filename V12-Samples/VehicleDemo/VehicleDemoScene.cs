@@ -53,6 +53,10 @@ public static class VehicleDemoScene
         var cars = BuildCars(world);
         BuildHud(world);
 
+        // Seat entry is the reusable V12.Vehicle component; the demo controller
+        // only keeps the HUD, the reset key and the palette.
+        player.AddComponent(new VehicleSeatController());
+
         var controller = new VehicleDemoController { Cars = cars };
         player.AddComponent(controller);
 

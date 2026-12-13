@@ -1,10 +1,12 @@
 using System;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using V12.Components;
 using V12.Core;
+using V12.Core.NetworkCable;
 using V12.Core.Networking;
 using Xunit;
 
@@ -159,6 +161,94 @@ public sealed class NetworkWorldLinkTests
         }
 
         Assert.Contains(clientWorld.Root, e => e.Name == "SpawnedAvatar");
+    }
+
+    [Fact]
+    public void HostBoundToOneAddress_AcceptsClientsOnThatAddress()
+    {
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        hostWorld.AddElement(new Element("Seed"));
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+
+        var clientRoot = new GameRoot();
+        var clientWorld = new World("ClientWorld");
+        var clientSession = clientRoot.WorldManager.OpenWorld(
+            clientWorld,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        using var hostLink = NetworkWorldLink.Host(hostSession, "127.0.0.1", port);
+        Assert.Equal(IPAddress.Loopback, hostLink.BindAddress);
+
+        using var clientLink = NetworkWorldLink.Connect(clientSession, "127.0.0.1", port);
+
+        var deadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < deadline && clientWorld.Root.Count == 0)
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            Thread.Sleep(5);
+        }
+
+        Assert.True(clientLink.IsConnected, "client did not connect to the loopback-bound host");
+        Assert.NotEmpty(clientWorld.Root);
+    }
+
+    [Fact]
+    public void JoiningPeerGetsSnapshot_ExistingClientDoesNot()
+    {
+        // A join snapshot is for the joining peer. Broadcasting it replaces every
+        // existing client's world: their own avatar and controller references
+        // point at the old elements, so the fresh copy reappears and stops
+        // following the rig. This test pins the targeted send.
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        hostWorld.AddElement(new Element("Seed"));
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+        using var hostLink = NetworkWorldLink.Host(hostSession, port);
+
+        var firstCables = new NetworkCables();
+        using var firstClient = new NetworkClient("127.0.0.1", port, firstCables);
+        _ = firstClient.ConnectAsync();
+        Assert.True(WaitUntil(() => firstClient.IsConnected, 8),
+            "first client did not connect");
+        Assert.True(WaitUntil(() => firstCables.ReceiveQueue.Any(
+                message => message.MessageType == MessageType.WorldSync), 8),
+            "first client did not receive its join snapshot");
+
+        // Drain the join snapshot so the assertion below can only see a second one.
+        firstCables.ReceiveQueue.Clear();
+
+        var secondCables = new NetworkCables();
+        using var secondClient = new NetworkClient("127.0.0.1", port, secondCables);
+        _ = secondClient.ConnectAsync();
+        Assert.True(WaitUntil(() => secondClient.IsConnected, 8),
+            "second client did not connect");
+        Assert.True(WaitUntil(() => secondCables.ReceiveQueue.Any(
+                message => message.MessageType == MessageType.WorldSync), 8),
+            "second client did not receive its join snapshot");
+
+        Thread.Sleep(500);
+        Assert.DoesNotContain(firstCables.ReceiveQueue,
+            message => message.MessageType == MessageType.WorldSync);
+    }
+
+    private static bool WaitUntil(Func<bool> condition, int seconds)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return true;
+            Thread.Sleep(10);
+        }
+
+        return condition();
     }
 
     private static int FreeUdpPort()

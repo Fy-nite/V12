@@ -13,7 +13,20 @@
 
   <ItemGroup>
     <ProjectReference Include="$(V12EngineProject)" />
+    <ProjectReference Include="$(V12BasicProject)" />
+    <ProjectReference Include="$(V12PhysicsProject)" />
+    <ProjectReference Include="$(V12GravityProject)" />
     <ProjectReference Include="$(V12VoxelProject)" />
+    <ProjectReference Include="$(V12VoxelPhysicsProject)" />
+  </ItemGroup>
+
+  <!-- Keep the optional modules inside a packed .v12pak as well as in the build
+       output, so the sample works from a pak even when the host slot does not
+       carry Gravity or the voxel packages. -->
+  <ItemGroup>
+    <V12PakExtension Include="V12.Gravity" />
+    <V12PakExtension Include="V12.Voxel" />
+    <V12PakExtension Include="V12.Voxel.Physics" />
   </ItemGroup>
 
 </Project>

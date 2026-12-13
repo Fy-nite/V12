@@ -36,6 +36,7 @@ public sealed class ModelImportOptions
     public float AnimationSampleRate { get; set; } = 30f; // recorded; clips sample at 30 Hz
     public bool AddSkeletalPlayer { get; set; } = true;
     public bool AutoPlayFirstClip { get; set; } = true;
+    public bool AddMeshColliders { get; set; }            // mesh collider per static part
 }
 ```
 
@@ -166,9 +167,9 @@ Mounts are how a game or tool exposes content:
 
 ```csharp
 var resolver = new V12AssetResolver();
-resolver.Mount("samples", @"D:\git\V12-Monorepo\V12-Samples");
+resolver.Mount("samples", @"<path-to-checkout>\V12-Samples");
 root.Registry.RegisterOrReplace("AssetResolver", resolver);
-// now v12://samples/Desk.glb resolves to D:\...\V12-Samples\Desk.glb
+// now v12://samples/Desk.glb resolves to <path-to-checkout>\V12-Samples\Desk.glb
 ```
 
 The first segment of a `v12://` URI is a mount name. If it is not a registered

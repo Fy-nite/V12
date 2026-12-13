@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using V12.Components;
 using V12.Core;
+using V12.Core.Core.Interfaces;
 using V12.Rendering;
 
 namespace V12.Runtime;
@@ -15,9 +16,10 @@ namespace V12.Runtime;
 public static class RenderEnvironmentCapture
 {
     /// <summary>
-    /// Captures the selected world's environment, falling back to the persistent
-    /// world. <paramref name="skyboxResolver"/> is optional and host-specific:
-    /// it uploads a skybox path and returns the renderer texture handle.
+    /// Captures the environment of the world the active scene views render,
+    /// falling back to the focused world and then the persistent shell.
+    /// <paramref name="skyboxResolver"/> is optional and host-specific: it
+    /// uploads a skybox path and returns the renderer texture handle.
     /// </summary>
     public static EnvironmentData Capture(
         GameRoot root,
@@ -25,7 +27,20 @@ public static class RenderEnvironmentCapture
     {
         ArgumentNullException.ThrowIfNull(root);
 
-        var element = root.SelectedWorld?.FindElementWithComponentRecursive<EnvironmentComponent>()
+        // The environment is global for the frame, so it belongs to the world
+        // the views draw, not necessarily the focused world. That distinction
+        // only exists for tool hosts: an editor keeps its chrome focused while
+        // its viewport views target the edited scene world, so capturing the
+        // focused world silently ignored the scene's EnvironmentComponent.
+        // A game whose views render its own focused world resolves to the same
+        // world as before.
+        var focused = root.SelectedWorld ?? root.PersistentWorld;
+        var viewWorld = ResolveViewWorld(root, focused);
+
+        var element = viewWorld?.FindElementWithComponentRecursive<EnvironmentComponent>()
+                      // Keep the focused world's environment when the rendered
+                      // scene has none (the editor's dark chrome clear).
+                      ?? focused.FindElementWithComponentRecursive<EnvironmentComponent>()
                       ?? root.PersistentWorld.FindElementWithComponentRecursive<EnvironmentComponent>();
         var component = element?.GetComponent<EnvironmentComponent>();
         if (component is null)
@@ -77,5 +92,42 @@ public static class RenderEnvironmentCapture
                 component.VolumetricFogLength,
                 component.VolumetricFogSkyAffect),
         };
+    }
+
+    /// <summary>
+    /// The other world the focused world's active views draw, when there is
+    /// one. Views that render the focused world itself return null so the
+    /// focused world stays the environment source. The highest-priority view
+    /// wins; equal priorities resolve in scene order.
+    /// </summary>
+    private static World? ResolveViewWorld(GameRoot root, World focused)
+    {
+        World? best = null;
+        int bestPriority = int.MinValue;
+
+        void Scan(IWorldElement? element)
+        {
+            if (element?.Components == null)
+                return;
+
+            if (element.GetComponent<RenderViewComponent>() is { IsActive: true } view &&
+                view.WorldId != Guid.Empty)
+            {
+                var target = root.WorldManager.FindSession(view.WorldId)?.World;
+                if (target != null && !ReferenceEquals(target, focused) && view.Priority > bestPriority)
+                {
+                    best = target;
+                    bestPriority = view.Priority;
+                }
+            }
+
+            foreach (var child in element.Children.ToArray())
+                Scan(child);
+        }
+
+        foreach (var element in focused.Root.ToArray())
+            Scan(element);
+
+        return best;
     }
 }

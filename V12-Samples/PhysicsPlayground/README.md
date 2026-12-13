@@ -15,26 +15,32 @@ peer follows. Release it and the host takes it back. The rig (`Player`,
 | Variable | Values | Default |
 |---|---|---|
 | `V12_MP_MODE` | `host`, `client`, `off` | `off` |
-| `V12_MP_HOST` | host name or IP for a client | `127.0.0.1` |
+| `V12_MP_HOST` | host name, IP, or `host:port` (client target) | `127.0.0.1` |
+| `V12_MP_BIND` | host listen address or `host:port` | `0.0.0.0` |
 | `V12_MP_PORT` | UDP port | `7777` |
 
 Start the host:
 
 ```powershell
-$env:V12_MP_MODE="host"
 cd NovaV2\NovaV2.Host
-Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- --game ..\..\V12-Samples\PhysicsPlayground --xr 0
+Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- `
+    --game ..\..\V12-Samples\PhysicsPlayground --xr 0 --host
 ```
 
 Start a client in another terminal:
 
 ```powershell
-$env:V12_MP_MODE="client"
-$env:V12_MP_HOST="127.0.0.1"
-$env:V12_MP_PORT="7777"
 cd NovaV2\NovaV2.Host
-Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- --game ..\..\V12-Samples\PhysicsPlayground --xr 0
+Godot_v4.8-beta3_mono_win64_console.exe --path . --xr-mode off -- `
+    --game ..\..\V12-Samples\PhysicsPlayground --xr 0 --join 127.0.0.1
 ```
+
+`--join <address>[:port]` takes an optional inline port (IPv6:
+`[::1]:7788`). Bare `--host` listens on all interfaces; `--host <address>`
+(or `--bind <address>`) listens only on that address, with the same optional
+`:port`. The sample still reads `V12_MP_MODE`, `V12_MP_HOST` (which may
+carry a port), `V12_MP_BIND` and `V12_MP_PORT` as fallbacks. The default mode stays `off`, so
+the sample runs solo unless `--host` or `--join` is passed.
 
 Always pass `--xr-mode off` (Godot) and `--xr 0` (NovaV2) for desktop testing.
 

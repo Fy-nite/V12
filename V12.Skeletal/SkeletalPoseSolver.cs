@@ -29,6 +29,28 @@ public sealed class SkeletalPoseSolver
     public int BoneCount => _boneLocals.Length;
 
     /// <summary>
+    /// Model-space matrix of one bone from the pose composed last. Rotations
+    /// applied with <see cref="RotateBone"/> are visible here immediately, so a
+    /// procedural solve can read the joints it just moved.
+    /// </summary>
+    public Matrix4x4 BoneModelMatrix(int bone) =>
+        (uint)bone < (uint)_model.Length ? _model[bone] : Matrix4x4.Identity;
+
+    /// <summary>
+    /// Rotates one bone and its subtree about the bone's model-space pivot.
+    /// Call between <see cref="Compose"/> and <see cref="WriteLocals"/>.
+    /// Returns false when the bone index is out of range.
+    /// </summary>
+    public bool RotateBone(int bone, Quaternion rotationModelSpace)
+    {
+        if ((uint)bone >= (uint)_model.Length)
+            return false;
+
+        SkeletalIk.RotateBoneInModel(_model, _boneParents, bone, rotationModelSpace);
+        return true;
+    }
+
+    /// <summary>
     /// Composes <paramref name="boneLocals"/> into model space. Call once per
     /// frame before any solve; the arrays are held until the next call, and
     /// <see cref="WriteLocals"/> writes into these same locals.

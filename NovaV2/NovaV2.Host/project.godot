@@ -43,6 +43,10 @@ run/main_run_args="--mcp-port=7420 --mcp-token=devtoken"
 
 enabled=PackedStringArray("res://addons/debug_menu/plugin.cfg", "res://addons/workbench/plugin.cfg")
 
+[input_devices]
+
+pointing/emulate_mouse_from_touch=false
+
 [physics]
 
 common/physics_ticks_per_second=120

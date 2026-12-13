@@ -118,6 +118,20 @@ reverb.SetParameter("RoomSize", 0.6f);
 Effect parameters are addressed by name and applied through the managed wrapper
 OwnAudioSharp creates for the native effect. Parameter access is control-rate only.
 
+## Managed C# audio
+
+`V12.Audio` also defines the managed DSP contracts that `V12-Engine`'s
+`ManagedAudioSystem` runs: procedural sources, C# effect chains, per-source and
+per-bus chains, and metering. A managed source renders in C#, gets its own effect
+chain, and is summed into one native `Stream` channel per bus, so native bus gain,
+mute, solo and the master still apply. See [`MANAGED_AUDIO.md`](MANAGED_AUDIO.md)
+for the runtime, the authoring components, the WorldML shape and how to write a
+custom effect.
+
+The two paths are separate: a `AudioSourceComponent` file clip stays native and
+keeps native effects; `ManagedAudioSourceComponent` sources are the only ones the
+C# graph sees.
+
 ## Game adapter
 
 `AudioSystem` is registered by `GameRoot` as `"AudioSystem"` and runs as an
@@ -169,6 +183,10 @@ The game adapter ships with a small component set:
 | `AudioBusComponent` | Creates a named bus with a parent, gain, mute and solo. |
 | `AudioChannelComponent` | Creates a named mixer strip with a bus, gain, pan, mute and solo. |
 | `AudioEffectComponent` | Adds one native effect to a source or to a named mixer channel. |
+| `ManagedAudioSourceComponent` | Base for a C#-rendered source in the managed graph. |
+| `ManagedOscillatorComponent` | Procedural sine/square/saw/triangle/noise source; the smallest managed source example. |
+| `ManagedAudioEffectChainComponent` | Composite C# chain on a source, or on a bus element when `Target = Bus`. |
+| `ManagedAudioEffectComponent` | One C# effect node inside a chain: effect id, bypass, mix and parameters. |
 | `AudioPlaylistComponent` | Plays a list of clips in order, with shuffle and playlist loop. |
 
 ### Low-level routing

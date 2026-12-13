@@ -69,6 +69,13 @@ public partial class Main : Node3D
 
         var root = new GameRoot();
 
+        // The host's named input channels are not just for the built-in demo:
+        // the stock V12.Basic PlayerComponent and any game that binds the
+        // names documented in INPUT_SYSTEM.md rely on them. Registering them
+        // per-run also covers packed gamepaks, which never build the demo world
+        // (previously WASD, fly up/down and R were dead in every pak).
+        EnsureHostInputActions();
+
         // Publish the platform argument view for gamepaks. GameRoot already parsed
         // the process args; Godot knows which tokens are user args after `--`, and
         // combining both makes `-- --host` and `--host` equally valid.
@@ -105,7 +112,6 @@ public partial class Main : Node3D
             // build the demo world and its UI overlay on top of it.
             if (!HasDefaultGamepaks() || viewsDemo)
             {
-                EnsureDemoActions();
                 BuildDemoWorld(root);
                 if (viewsDemo)
                     BuildViewsDemo(root);
@@ -866,7 +872,7 @@ public partial class Main : Node3D
             && Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories).Any();
     }
 
-    private static void EnsureDemoActions()
+    private static void EnsureHostInputActions()
     {
         AddKey("strafe_left", Key.A);
         AddKey("strafe_right", Key.D);
@@ -892,7 +898,15 @@ public partial class Main : Node3D
     private static void AddKey(string action, Key key)
     {
         AddAction(action);
-        InputMap.ActionAddEvent(action, new InputEventKey { PhysicalKeycode = key });
+        // Physical first so the key keeps its position on a non-QWERTY layout.
+        // The logical code is a fallback for synthetic/remote input, which can
+        // arrive with only a keycode (physical Pause/None) and would otherwise
+        // never match a physical-only binding.
+        InputMap.ActionAddEvent(action, new InputEventKey
+        {
+            PhysicalKeycode = key,
+            Keycode = key,
+        });
     }
 
     private static void AddAction(string action)

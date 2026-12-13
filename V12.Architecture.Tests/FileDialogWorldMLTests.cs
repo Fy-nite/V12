@@ -28,7 +28,7 @@ public sealed class FileDialogWorldMLTests
                 <Element name="Browser">
                   <Component type="FileDialogComponent"
                              Mode="Save"
-                             StartPath="D:\git\V12-Monorepo"
+                             StartPath="repo"
                              Inline="true"
                              Width="800"
                              Height="500"
@@ -49,7 +49,7 @@ public sealed class FileDialogWorldMLTests
         Assert.NotNull(dialog);
 
         Assert.Equal(FileDialogMode.Save, dialog!.Mode);
-        Assert.Equal(@"D:\git\V12-Monorepo", dialog.StartPath);
+        Assert.Equal("repo", dialog.StartPath);
         Assert.True(dialog.Inline);
         Assert.Equal(800f, dialog.Width);
         Assert.Equal(500f, dialog.Height);

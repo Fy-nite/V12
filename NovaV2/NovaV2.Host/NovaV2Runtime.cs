@@ -6,6 +6,8 @@ using System.Runtime.Loader;
 using Godot;
 using V12.Audio;
 using V12.Basic.Building;
+using V12.Basic.Components;
+using V12.Basic.Player;
 using V12.Components;
 using V12.Core;
 using V12.Core.GamePak;
@@ -54,6 +56,8 @@ public sealed class NovaV2Runtime : IDisposable
     private int _uiHeight;
     private int _viewportWidth;
     private int _viewportHeight;
+    private int _designWidth;
+    private int _designHeight;
     private int _pendingUiWidth;
     private int _pendingUiHeight;
     private float _uiResizeTimer;
@@ -66,6 +70,13 @@ public sealed class NovaV2Runtime : IDisposable
     private bool _disposed;
     private readonly Dictionary<string, TextureHandle> _skyboxTextures = new(StringComparer.OrdinalIgnoreCase);
     private static readonly bool DebugInput = InputDebugEnabled();
+
+    private InputPointerKind _lastPointerKind = InputPointerKind.Mouse;
+    private float _lastPointerPressure = 1f;
+    private Godot.Vector2 _lastPointerTilt;
+    private bool _lastPenInverted;
+    private bool _loggedPen;
+    private float _loggedPenPressure = -1f;
 
     private static bool InputDebugEnabled()
     {
@@ -105,8 +116,10 @@ public sealed class NovaV2Runtime : IDisposable
         // stretches that surface to the real drawable. Using the raw phone
         // resolution here made every HUD element physically tiny on a 420dpi
         // panel because a 390px card stayed 390px out of 2424.
-        _uiWidth = configuredWidth > 0 ? configuredWidth : _initialWidth;
-        _uiHeight = configuredHeight > 0 ? configuredHeight : _initialHeight;
+        _designWidth = configuredWidth > 0 ? configuredWidth : _initialWidth;
+        _designHeight = configuredHeight > 0 ? configuredHeight : _initialHeight;
+        _uiWidth = _designWidth;
+        _uiHeight = _designHeight;
 
         _renderer = new NovaV2Renderer(host);
         _renderer.UiScaleChanged += OnUiScaleChanged;
@@ -255,7 +268,10 @@ public sealed class NovaV2Runtime : IDisposable
 
             // The screen UI is composited over the main window world. Give that
             // world the same backdrop so a dark editor surface is not fighting
-            // the host's default clear.
+            // the host's default clear. This only covers the frames before the
+            // renderer submits: NovaV2Renderer takes the World3D environment
+            // slot back on its first frame so the captured scene environment
+            // is what actually renders.
             _host.GetViewport().World3D.Environment = new Godot.Environment
             {
                 BackgroundMode = Godot.Environment.BGMode.Color,
@@ -425,9 +441,85 @@ public sealed class NovaV2Runtime : IDisposable
 
         switch (inputEvent)
         {
+            // Android touch has no mouse device. Godot can emulate one from
+            // touch, but that path is invisible to the host and misses the
+            // two-finger gestures we need later. Translate the primary touch
+            // explicitly (emulation is disabled in project.godot).
+            case Godot.InputEventScreenTouch touch when touch.Index == 0:
+            {
+                if (DebugInput)
+                    Godot.GD.Print($"[NovaV2.Input] touch {touch.Index} " +
+                                   $"pressed={touch.Pressed} at {touch.Position}");
+                var pointer = UiPointer(touch.Position);
+                SendPointerMove(
+                    inputService, touch.Position, pointer,
+                    InputPointerKind.Touch, 1f, Godot.Vector2.Zero, penInverted: false);
+                inputService.SendEvent(new V12InputEvent
+                {
+                    Type = touch.Pressed ? InputEventType.ButtonDown : InputEventType.ButtonUp,
+                    Name = "mouse_left",
+                    Button = PointerButton.Left,
+                    IsPressed = touch.Pressed,
+                    Pointer = pointer,
+                    PointerNormalized = NormalizedPointer(touch.Position),
+                    PointerKind = InputPointerKind.Touch,
+                    Pressure = 1f,
+                });
+                _frameHost.ForceFrame();
+                break;
+            }
+
+            case Godot.InputEventScreenDrag drag when drag.Index == 0:
+                if (DebugInput)
+                    Godot.GD.Print($"[NovaV2.Input] drag {drag.Index} at {drag.Position}");
+                SendPointerMove(
+                    inputService, drag.Position, UiPointer(drag.Position),
+                    InputPointerKind.Touch, 1f, Godot.Vector2.Zero, penInverted: false);
+                _frameHost.ForceFrame();
+                break;
+
             case Godot.InputEventMouseMotion motion:
                 _inputHandler.AccumulateMouseLook(motion.Relative);
-                SendPointerMove(inputService, UiPointer(motion.Position));
+
+                bool pen = motion.PenInverted ||
+                           motion.Tilt.LengthSquared() > 1e-8f ||
+                           (motion.Pressure > 0.001f && motion.Pressure < 0.999f);
+                var kind = pen ? InputPointerKind.Pen : InputPointerKind.Mouse;
+                float pressure = pen ? motion.Pressure : 1f;
+                if (pen)
+                {
+                    _lastPointerKind = kind;
+                    _lastPointerPressure = Math.Clamp(pressure, 0f, 1f);
+                    _lastPointerTilt = motion.Tilt;
+                    _lastPenInverted = motion.PenInverted;
+
+                    if (!_loggedPen)
+                    {
+                        _loggedPen = true;
+                        Godot.GD.Print(
+                            $"[NovaV2.Input] Pen tablet detected (pressure {_lastPointerPressure:0.###}, " +
+                            $"tilt {motion.Tilt.X:0.###},{motion.Tilt.Y:0.###}).");
+                    }
+
+                    if (DebugInput && Math.Abs(_lastPointerPressure - _loggedPenPressure) > 0.05f)
+                    {
+                        _loggedPenPressure = _lastPointerPressure;
+                        Godot.GD.Print(
+                            $"[NovaV2.Input] pen pressure={_lastPointerPressure:0.###} " +
+                            $"tilt={motion.Tilt.X:0.###},{motion.Tilt.Y:0.###} inverted={motion.PenInverted}");
+                    }
+                }
+                else
+                {
+                    _lastPointerKind = InputPointerKind.Mouse;
+                    _lastPointerPressure = 1f;
+                    _lastPointerTilt = Godot.Vector2.Zero;
+                    _lastPenInverted = false;
+                }
+
+                SendPointerMove(
+                    inputService, motion.Position, UiPointer(motion.Position),
+                    kind, _lastPointerPressure, _lastPointerTilt, _lastPenInverted);
                 _frameHost.ForceFrame();
                 break;
 
@@ -469,6 +561,11 @@ public sealed class NovaV2Runtime : IDisposable
                         Button = pointerButton,
                         IsPressed = button.Pressed,
                         Pointer = UiPointer(button.Position),
+                        PointerNormalized = NormalizedPointer(button.Position),
+                        PointerKind = _lastPointerKind,
+                        Pressure = _lastPointerPressure,
+                        Tilt = new System.Numerics.Vector2(_lastPointerTilt.X, _lastPointerTilt.Y),
+                        PenInverted = _lastPenInverted,
                     });
                 }
                 _frameHost.ForceFrame();
@@ -499,12 +596,30 @@ public sealed class NovaV2Runtime : IDisposable
             position.X * _runtime.UiWidth / Math.Max(1, _viewportWidth),
             position.Y * _runtime.UiHeight / Math.Max(1, _viewportHeight));
 
-    private static void SendPointerMove(InputService inputService, System.Numerics.Vector2 position)
+    /// <summary>Maps a drawable-space pointer position to 0..1 across the drawable.</summary>
+    private System.Numerics.Vector2 NormalizedPointer(Godot.Vector2 position) =>
+        new(
+            Math.Clamp(position.X / Math.Max(1, _viewportWidth), 0f, 1f),
+            Math.Clamp(position.Y / Math.Max(1, _viewportHeight), 0f, 1f));
+
+    private void SendPointerMove(
+        InputService inputService,
+        Godot.Vector2 position,
+        System.Numerics.Vector2 uiPosition,
+        InputPointerKind kind,
+        float pressure,
+        Godot.Vector2 tilt,
+        bool penInverted)
     {
         inputService.SendEvent(new V12InputEvent
         {
             Type = InputEventType.PointerMove,
-            Pointer = position,
+            Pointer = uiPosition,
+            PointerNormalized = NormalizedPointer(position),
+            PointerKind = kind,
+            Pressure = Math.Clamp(pressure, 0f, 1f),
+            Tilt = new System.Numerics.Vector2(tilt.X, tilt.Y),
+            PenInverted = penInverted,
         });
     }
 
@@ -606,9 +721,15 @@ public sealed class NovaV2Runtime : IDisposable
         // layout per frame would thrash the atlas and the dock.
         // UI scale shrinks the design surface, which the presenter stretches to
         // the window. A 0.8 surface makes every control 25% larger on screen.
+        // Android keeps the authored design resolution here: the window is a
+        // 2424x1080 drawable but the editor/launcher layout is authored at
+        // 1280x720. Laying out at the raw drawable put the launcher frame
+        // mostly outside its own Paper surface (only the backdrop remained).
         float scale = Math.Clamp(_renderer.UiScale, 0.5f, 5f);
-        _pendingUiWidth = Math.Max(1, (int)MathF.Round(width / scale));
-        _pendingUiHeight = Math.Max(1, (int)MathF.Round(height / scale));
+        int baseWidth = OperatingSystem.IsAndroid() ? _designWidth : width;
+        int baseHeight = OperatingSystem.IsAndroid() ? _designHeight : height;
+        _pendingUiWidth = Math.Max(1, (int)MathF.Round(baseWidth / scale));
+        _pendingUiHeight = Math.Max(1, (int)MathF.Round(baseHeight / scale));
         _uiResizeTimer = 0.12f;
         _frameHost.ForceFrame();
     }
@@ -616,8 +737,10 @@ public sealed class NovaV2Runtime : IDisposable
     private void OnUiScaleChanged()
     {
         float scale = Math.Clamp(_renderer.UiScale, 0.5f, 5f);
-        _pendingUiWidth = Math.Max(1, (int)MathF.Round(_viewportWidth / scale));
-        _pendingUiHeight = Math.Max(1, (int)MathF.Round(_viewportHeight / scale));
+        int baseWidth = OperatingSystem.IsAndroid() ? _designWidth : _viewportWidth;
+        int baseHeight = OperatingSystem.IsAndroid() ? _designHeight : _viewportHeight;
+        _pendingUiWidth = Math.Max(1, (int)MathF.Round(baseWidth / scale));
+        _pendingUiHeight = Math.Max(1, (int)MathF.Round(baseHeight / scale));
         _uiResizeTimer = 0.02f;
         _frameHost.ForceFrame();
     }
@@ -629,6 +752,7 @@ public sealed class NovaV2Runtime : IDisposable
         float scale = Math.Clamp(_renderer.UiScale, 0.5f, 5f);
         _runtime.ResizeUi(width, height, scale);
         _frameHost.ForceFrame();
+        Godot.GD.Print($"[NovaV2] UI surface -> {width}x{height} @ {scale}x");
         V12.Core.GameRoot.Log?.Information(
             "[NovaV2] UI surface -> {W}x{H} @ {Scale}x", width, height, scale);
     }
@@ -811,6 +935,13 @@ public sealed class NovaV2Runtime : IDisposable
     /// looks like a broken build. Add a plain view camera and say so, once per
     /// selected world, so a scene can be built and run before anyone places a
     /// gameplay camera.
+    ///
+    /// A gameplay world owns its own view: <c>PlayerComponent</c> creates a
+    /// camera and <c>PlayerViewRigComponent</c> drives an authored one. Adding
+    /// this demo camera there leaves two <c>IsCurrent</c> cameras, and a view
+    /// with no explicit camera can bind the one that happens to come first in
+    /// scene order instead of the player's. Leave those worlds alone and let
+    /// the game author the camera it means.
     /// </summary>
     private void EnsureWorldCamera()
     {
@@ -822,8 +953,18 @@ public sealed class NovaV2Runtime : IDisposable
         if (world.FindElementWithComponentRecursive<CameraComponent>() != null)
             return;
 
+        if (OwningGameplayView(world))
+        {
+            GD.PushWarning(
+                $"[NovaV2] World '{world.WorldName}' has no camera but owns a player view; " +
+                "not adding a fallback camera. Author a CameraComponent for the player.");
+            return;
+        }
+
         var camera = new Element("GameCamera");
         camera.SetPosition(0f, 2f, 6f);
+        // Runtime-only: a host-added default must never be saved into the scene.
+        camera.AddComponent(new NonPersistentComponent());
         camera.AddComponent(new CameraComponent
         {
             IsCurrent = true,
@@ -836,6 +977,14 @@ public sealed class NovaV2Runtime : IDisposable
         GD.PushWarning(
             $"[NovaV2] World '{world.WorldName}' has no camera; added a default view camera.");
     }
+
+    /// <summary>
+    /// True when a player stack in the world supplies or drives the view, so a
+    /// host camera would compete with it.
+    /// </summary>
+    private static bool OwningGameplayView(World world)
+        => world.FindElementWithComponentRecursive<PlayerViewRigComponent>() != null
+           || world.FindElementWithComponentRecursive<PlayerRigComponent>() != null;
 
     /// <summary>
     /// Prints a pak diagnostic through Godot so it reaches the console and

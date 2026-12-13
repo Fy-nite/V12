@@ -136,6 +136,10 @@ binding assemblies to register. `ccl install` extracts to
 from then on the compiler, the language server and `vcsdk build` pick it up with
 no `--bind`.
 
+`vcsdk sync` publishes the same project to the Purr NuGet feed as
+`Finite.V12.Bindings`. The assembly and this `.coi` archive keep the
+`V12.Bindings` name, so existing `--bind V12.Bindings.dll` flags do not change.
+
 The current CLI packs a raw bindings-only package at version `1.0.0` and has no
 `--version` flag for that form. That is fine for a dev artifact: consumers care
 about the assembly identity, not the package version.

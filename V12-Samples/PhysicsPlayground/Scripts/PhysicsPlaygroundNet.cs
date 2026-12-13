@@ -9,9 +9,10 @@ using V12.Core.Networking;
 namespace PhysicsPlayground;
 
 /// <summary>
-/// Optional multiplayer for the physics playground. Solo stays the default; set
-/// <c>V12_MP_MODE=host</c> on one machine and <c>V12_MP_MODE=client</c> on
-/// another to share the yard.
+/// Optional multiplayer for the physics playground. Solo stays the default; pass
+/// <c>--host</c> on one machine and <c>--join &lt;address&gt;[:port]</c> on another
+/// to share the yard. The <c>V12_MP_MODE</c>, <c>V12_MP_HOST</c> and
+/// <c>V12_MP_PORT</c> environment variables still work.
 /// <para>
 /// The level is host-authoritative. Crates are delegated to the client that
 /// grabs them (see <c>GrabberComponent</c> and
@@ -24,10 +25,6 @@ namespace PhysicsPlayground;
 /// </summary>
 public sealed class PhysicsPlaygroundNet : IGameService
 {
-    private const string ModeVariable = "V12_MP_MODE";
-    private const string HostVariable = "V12_MP_HOST";
-    private const string PortVariable = "V12_MP_PORT";
-
     private readonly GameRoot _root;
     private readonly ConcurrentQueue<long> _joined = new();
     private readonly ConcurrentQueue<long> _left = new();
@@ -84,18 +81,17 @@ public sealed class PhysicsPlaygroundNet : IGameService
 
     private void Start(WorldSession session)
     {
-        string mode = (Environment.GetEnvironmentVariable(ModeVariable) ?? "off")
-            .Trim()
-            .ToLowerInvariant();
+        var network = MultiplayerLaunchOptions.Parse(_root.LaunchArguments, defaultMode: "off");
 
-        if (mode is not ("host" or "client"))
+        if (!network.IsHost && !network.IsClient)
         {
-            // Solo (or an unknown value): leave the sample exactly as it was.
+            // Solo (or an unknown mode): leave the sample exactly as it was.
             return;
         }
 
-        int port = int.TryParse(Environment.GetEnvironmentVariable(PortVariable), out int p) ? p : 7777;
-        string host = Environment.GetEnvironmentVariable(HostVariable) ?? "127.0.0.1";
+        string mode = network.Mode;
+        int port = network.Port;
+        string host = network.Host;
 
         // Both peers keep their own rig out of the snapshot before any traffic.
         _rigPrepared = MarkLocalRig(session.World, session);
@@ -106,14 +102,14 @@ public sealed class PhysicsPlaygroundNet : IGameService
             {
                 session.Authority = WorldAuthority.Hosted;
                 session.HiddenPolicy = HiddenWorldPolicy.Simulate;
-                _link = NetworkWorldLink.Host(session, port);
+                _link = NetworkWorldLink.Host(session, network.BindAddress, port);
                 _link.ClientJoined += id => _joined.Enqueue(id);
                 _link.ClientLeft += id => _left.Enqueue(id);
 
                 _localPlayerId = _link.HostPlayerId;
                 session.LocalPlayerId = _localPlayerId;
 
-                GameRoot.Log.Information("[PhysicsPlayground] Hosting on udp/{Port}", port);
+                GameRoot.Log.Information("[PhysicsPlayground] Hosting on udp/{Bind}:{Port}", network.BindAddress, port);
             }
             else
             {

@@ -21,6 +21,7 @@ public sealed class BoundaryTests
     private static readonly Assembly Physics = typeof(V12.Physics.PhysicsService).Assembly;
     private static readonly Assembly Gravity = typeof(V12.Gravity.GravityField).Assembly;
     private static readonly Assembly Voxel = typeof(V12.Voxel.VoxelTerrain).Assembly;
+    private static readonly Assembly VoxelPhysics = typeof(V12.Voxel.Physics.VoxelColliderComponent).Assembly;
     private static readonly Assembly Vehicle = typeof(V12.Vehicle.VehicleComponent).Assembly;
     private static readonly Assembly Pak = typeof(V12.Pak.V12PakLoader).Assembly;
     private static readonly Assembly Editor = typeof(V12.Editor.IViewportInteraction).Assembly;
@@ -77,6 +78,20 @@ public sealed class BoundaryTests
     [Fact]
     public void Voxel_ShouldNotDependOn_PhysicsOrGameplayLayer()
         => AssertNoDependency(Voxel, "V12.Physics", "V12.Gravity", "V12.Basic",
+            "BepuPhysics", "BepuUtilities");
+
+    [Fact]
+    public void VoxelPhysics_ShouldNotDependOn_RendererOrToolAssemblies()
+        => AssertNoDependency(VoxelPhysics, RendererAndToolDependencies);
+
+    /// <summary>
+    /// The collision bridge talks to the backend through the engine contract.
+    /// Referencing Bepu, the physics package or the gameplay layer would make the
+    /// optional adapter mandatory and drag Bepu into every voxel client.
+    /// </summary>
+    [Fact]
+    public void VoxelPhysics_ShouldNotDependOn_BackendOrGameplayLayer()
+        => AssertNoDependency(VoxelPhysics, "V12.Physics", "V12.Gravity", "V12.Basic",
             "BepuPhysics", "BepuUtilities");
 
     [Fact]
@@ -172,9 +187,9 @@ public sealed class BoundaryTests
         => AssertNoDependency(Engine, "V12.Editor");
 
     [Fact]
-    public void Nova_ShouldNotReference_EditorAssembly()
+    public void NovaV2_ShouldNotReference_EditorAssembly()
     {
-        var csproj = ReadRepoFile("Nova", "Nova.Shared", "Nova.Shared.csproj");
+        var csproj = ReadRepoFile("NovaV2", "NovaV2.Shared", "NovaV2.Shared.csproj");
 
         Assert.DoesNotContain("V12EditorProject", csproj, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("V12.Editor", csproj, StringComparison.OrdinalIgnoreCase);
@@ -240,6 +255,21 @@ public sealed class BoundaryTests
         Assert.DoesNotContain("Render(GameRoot", text, StringComparison.Ordinal);
         Assert.DoesNotContain("HostPipeline", text, StringComparison.Ordinal);
         Assert.Contains("IRenderAssetSource", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ModuleScaffold_ShouldTeachLiveRootButtonExample()
+    {
+        string scaffolder = ReadRepoFile("V12-Sdk", "Commands", "ModuleProjectScaffolder.cs");
+        Assert.Contains("IV12Module", scaffolder, StringComparison.Ordinal);
+        Assert.Contains("Finite.V12", scaffolder, StringComparison.Ordinal);
+
+        string example = ReadRepoFile("V12-Sdk", "templates", "module", "{class-name}.cs");
+        Assert.Contains(": IV12Module", example, StringComparison.Ordinal);
+        Assert.Contains("ScreenSpace = true", example, StringComparison.Ordinal);
+        Assert.Contains("V12.Components.UI", example, StringComparison.Ordinal);
+        Assert.Contains("PersistentWorld.AddElement", example, StringComparison.Ordinal);
+        Assert.DoesNotContain("SelectedWorld.AddElement", example, StringComparison.Ordinal);
     }
 
     private static void AssertNoDependency(Assembly assembly, params string[] forbidden)

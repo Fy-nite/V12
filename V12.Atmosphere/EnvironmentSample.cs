@@ -38,7 +38,11 @@ namespace V12.Atmosphere
         /// <summary>Fluid density in kg/m^3. Air at sea level is ~1.225, water ~1000.</summary>
         public readonly float Density;
 
-        /// <summary>Wind velocity in m/s (zero in liquids and vacuum).</summary>
+        /// <summary>
+        /// Wind velocity in m/s. Profiles, compartments and vacuum samples are
+        /// zero; a volume may author a current even in liquid, and a blend across
+        /// a volume edge can leave a small residual, so do not assume it is zero.
+        /// </summary>
         public readonly Vector3 Wind;
 
         /// <summary>Magnitude of <see cref="Wind"/> in m/s.</summary>
@@ -75,8 +79,8 @@ namespace V12.Atmosphere
         public bool IsVacuum => Fluid == FluidType.Vacuum || PressureKPa < 0.1f;
 
         /// <summary>
-        /// Speed of sound in the medium, m/s. Air uses the ideal-gas relation at
-        /// the sample temperature; water and custom fluids use their density.
+        /// Speed of sound in the medium, m/s. Air and custom fluids use the
+        /// ideal-gas relation at the sample temperature; water uses 1480 m/s.
         /// Vacuum is silent (0).
         /// </summary>
         public float SoundSpeed

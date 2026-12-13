@@ -19,6 +19,12 @@
     Override with -p:V12EmbedMcpProbe=true|false, or set the same name as an
     environment variable before invoking Godot (MSBuild reads env as properties).
   -->
+  <!-- Local purr feed, resolved portably through $(PurrHome) (PURR_HOME, else
+       ~/.purr) instead of a machine-specific nuget.config source. -->
+  <PropertyGroup Condition="'$(PurrHome)' != ''">
+    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(PurrHome)/packages</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
   <PropertyGroup>
     <V12EmbedMcpProbe Condition="'$(V12EmbedMcpProbe)' == '' and ('$(Configuration)' == 'Debug' or '$(Configuration)' == 'ExportDebug')">true</V12EmbedMcpProbe>
     <V12EmbedMcpProbe Condition="'$(V12EmbedMcpProbe)' == ''">false</V12EmbedMcpProbe>

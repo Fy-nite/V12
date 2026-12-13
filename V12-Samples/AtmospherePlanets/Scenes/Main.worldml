@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Atmosphere Planets.
+
+  Two bodies share one EnvironmentService:
+    Terra  - 1,909,859 m radius (12,000 km circumference), Earth-like air.
+    Cinder - 600,000 m radius, thin Mars-like air, 8,000 km ahead.
+
+  Terra is a sphere at this scale rather than a full VoxelPlanetComponent: a
+  planet-sized voxel world would need streaming/LOD and billions of chunks.
+  The atmosphere query does not care; it only needs a profile at the body
+  centre and a world point to sample.
+-->
+<World name="AtmospherePlanets">
+	<Element name="Sun">
+		<LocalTransform>
+			<Rotation>-42,28,0</Rotation>
+		</LocalTransform>
+		<Component type="GenericLightComponent" ColorR="1" ColorG="0.94" ColorB="0.82" Energy="1.35" Type="Directional" ShadowEnabled="False" />
+	</Element>
+
+	<Element name="Fill">
+		<LocalTransform>
+			<Rotation>20,-150,0</Rotation>
+		</LocalTransform>
+		<Component type="GenericLightComponent" ColorR="0.30" ColorG="0.42" ColorB="0.58" Energy="0.28" Type="Directional" ShadowEnabled="False" />
+	</Element>
+
+	<Element name="Environment">
+		<!-- Space backdrop shared with the SpaceFlight sample. The solid sky
+		     colour stays as the fallback when the panorama cannot load. -->
+		<Component type="EnvironmentComponent"
+		           Mode="Skybox"
+		           SkyboxPath="v12://Assets/skybox_space.jpg"
+		           SkyEnergy="0.85"
+		           SkyR="0.006" SkyG="0.010" SkyB="0.022"
+		           AmbientR="0.20" AmbientG="0.25" AmbientB="0.34"
+		           AmbientEnergy="0.55"
+		           ShadowsEnabled="False"
+		           FogMode="Exponential"
+		           FogR="0.52" FogG="0.68" FogB="0.82"
+		           FogDensity="0.000015"
+		           FogSkyAffect="0.35"
+		           VolumetricFogEnabled="False"
+		           VolumetricFogDensity="0.006"
+		           VolumetricFogAnisotropy="0.45"
+		           VolumetricFogLength="30000"
+		           VolumetricFogSkyAffect="0.25" />
+	</Element>
+
+	<!-- 12,000 km circumference: R = 12,000,000 / (2*pi) = 1,909,859 m. -->
+	<Element name="Terra">
+		<Component type="PlanetSphereMesh" Radius="1909859" Stacks="48" Slices="96" Style="Earth" UseVertexColors="False" />
+		<Component type="MeshRendererComponent" Mesh="PlanetSphereMesh" />
+		<Component type="MaterialComponent" R="1" G="1" B="1" A="1" Roughness="0.92" AlbedoTexture="v12://Assets/2k_earth_daymap.jpg" Uv1OffsetX="0.5" />
+		<Component type="EnvironmentProfileComponent"
+		           Radius="1909859"
+		           SeaLevelPressureKPa="101.325"
+		           SeaLevelDensity="1.225"
+		           SeaLevelTemperatureC="15"
+		           ScaleHeight="8500"
+		           LapseRatePerKm="6.5"
+		           OxygenFraction="0.2095"
+		           VacuumThresholdKPa="0.1" />
+	</Element>
+
+	<!-- A moon-sized Mars analogue: thin air, cold, unbreathable. -->
+	<Element name="Cinder">
+		<LocalTransform>
+			<Position>4000000,0,-4000000</Position>
+		</LocalTransform>
+		<Component type="PlanetSphereMesh" Radius="600000" Stacks="40" Slices="80" Style="Mars" UseVertexColors="False" />
+		<Component type="MeshRendererComponent" Mesh="PlanetSphereMesh" />
+		<Component type="MaterialComponent" R="1" G="1" B="1" A="1" Roughness="0.98" AlbedoTexture="v12://Assets/2k_mars.jpg" />
+		<Component type="EnvironmentProfileComponent"
+		           Radius="600000"
+		           SeaLevelPressureKPa="0.6"
+		           SeaLevelDensity="0.02"
+		           SeaLevelTemperatureC="-60"
+		           ScaleHeight="8000"
+		           LapseRatePerKm="3.0"
+		           OxygenFraction="0.001"
+		           VacuumThresholdKPa="0.1" />
+	</Element>
+
+	<!-- Start 2 km above the +Z pole, looking -Z toward Terra. Cinder is
+	     ahead-right, above the horizon. -->
+	<Element name="Player">
+		<LocalTransform>
+			<Position>0,0,1911859</Position>
+			<Rotation>0,0,0</Rotation>
+		</LocalTransform>
+		<Component type="PlayerComponent" IsFlying="True" FlySpeed="2000" SprintMultiplier="8" CanJump="False" />
+		<Component type="EnvironmentProbeComponent" />
+		<Component type="AtmosphereFlyController" />
+		<Element name="PlayerCamera3D">
+			<!-- Keep far/near under roughly 2^23. Godot builds the projection in
+			     float32; a larger ratio makes far-near round back to far, the far
+			     plane collapses to a zero normal, and the light culler logs
+			     create_frustum_points errors every frame. 10 m to 12,000 km
+			     (ratio 1.2e6) still covers both bodies from anywhere in the scene. -->
+			<Component type="CameraComponent" Projection="Perspective" Fov="72" NearClip="10" FarClip="12000000" IsCurrent="True" />
+			<Component type="AudioListenerComponent" />
+			<!-- Camera key: a shadowless directional light parented to the camera
+			     so the face you are looking at is always lit, even when the fixed
+			     sun and fill are behind the planet. -->
+			<Element name="CameraKey">
+				<Component type="GenericLightComponent" ColorR="0.95" ColorG="0.96" ColorB="1" Energy="0.9" Type="Directional" ShadowEnabled="False" />
+			</Element>
+		</Element>
+	</Element>
+
+	<Element name="Crosshair">
+		<Component type="CanvasComponent" ScreenSpace="true" Overlay="true" AnchorX="0.5" AnchorY="0.5" Priority="20" Interactive="false" />
+		<Element name="CrosshairDot">
+			<Component type="RectComponent" Width="4" Height="4" BackgroundColor="#f2ede2cc" CornerRadius="2" />
+		</Element>
+	</Element>
+
+	<Element name="Hud">
+		<Component type="CanvasComponent" ScreenSpace="true" AnchorX="0" AnchorY="0" Priority="10" />
+		<Element name="HudCard">
+			<Component type="RectComponent" Width="560" Height="252" BackgroundColor="#0b0d10e6" CornerRadius="0" />
+			<Element name="HudLayout">
+				<Component type="VLayoutComponent" Spacing="5" Padding="22" />
+
+				<Element name="HudTitle">
+					<Component type="LabelComponent" Text="ATMOSPHERE  /  TWO WORLDS" FontSize="18" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="title" />
+				</Element>
+				<Element name="HudMode">
+					<Component type="LabelComponent" Text="RIGHT CLICK TO CAPTURE" FontSize="15" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="accent" />
+				</Element>
+				<Element name="HudStats">
+					<Component type="LabelComponent" Text="sampling..." />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="HudSpeed">
+					<Component type="LabelComponent" Text="fly 2000 m/s" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="HudFog">
+					<Component type="LabelComponent" Text="R  volumetric fog  ON" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="HudHint1">
+					<Component type="LabelComponent" Text="WASD fly  -  PgUp / PgDn up / down  -  Shift boost" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+				<Element name="HudHint2">
+					<Component type="LabelComponent" Text="Mouse wheel speed  -  R fog  -  Esc release" />
+					<Component type="UIStyleComponent" Flat="true" StyleHint="muted" />
+				</Element>
+			</Element>
+		</Element>
+	</Element>
+</World>

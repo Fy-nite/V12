@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using V12.Core;
 using V12.Voxel;
+using V12.Voxel.Components;
 
 namespace V12.Voxel.Tests;
 
@@ -22,9 +24,18 @@ internal static class Program
 
         CheckMesherBuildsGeometry();
         CheckOutwardWinding();
-        CheckChunkSeamsAreWatertight();
+        CheckChunkSeamsAreWatertight(0);
+        CheckChunkSeamsAreWatertight(2);
         CheckBrushCarvesAndRemeshes();
         CheckMeshIsDeterministic();
+        CheckLodSelectionIsBounded();
+        CheckLodSelectionCoversTheCrust();
+        CheckSkirtAddsGeometry();
+        CheckRaycastSkipsTheCore();
+        CheckBrushUpdatesCoarseCachedChunk();
+        CheckSectorMerge();
+        CheckComponentStreamsChunks();
+        CheckSampleScaleSelection();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks}/{_checks}"
@@ -96,14 +107,14 @@ internal static class Program
         Check(inward == 0, $"all {triangles} triangles face outward (inward={inward})");
     }
 
-    private static void CheckChunkSeamsAreWatertight()
+    private static void CheckChunkSeamsAreWatertight(int level)
     {
         VoxelTerrain terrain = BuildTerrain();
         var welded = new Dictionary<(long, long, long), int>();
         var positions = new List<Vector3>();
         var edgeCounts = new Dictionary<(int, int), int>();
 
-        foreach (VoxelChunkKey key in terrain.EnumerateSurfaceChunks())
+        foreach (VoxelChunkKey key in terrain.EnumerateSurfaceChunks(level))
         {
             VoxelMeshData mesh = terrain.BuildChunkMesh(key);
             Vector3 origin = key.Origin(terrain.Settings);
@@ -147,8 +158,370 @@ internal static class Program
             else if (count > 2) overused++;
         }
 
-        Check(boundary == 0, $"no crack edges across chunk seams (boundary={boundary})");
-        Check(overused == 0, $"no duplicated seam triangles (overused={overused})");
+        Check(boundary == 0, $"no crack edges across level-{level} chunk seams (boundary={boundary})");
+        Check(overused == 0, $"no duplicated level-{level} seam triangles (overused={overused})");
+    }
+
+    /// <summary>
+    /// The point of LOD: a view that sees a couple of hundred metres must not
+    /// select geometry for the whole planet. The bound is generous; the failure
+    /// this catches is a selector that quietly reverts to full resolution.
+    /// </summary>
+    private static void CheckLodSelectionIsBounded()
+    {
+        VoxelPlanetSettings settings = BuildLargeSettings();
+        var view = new VoxelLodView(new Vector3(settings.Radius, 0f, 0f), 32f, 200f);
+        var selected = new List<VoxelChunkKey>();
+
+        VoxelLodSelection.Select(
+            settings, view, Vector3.Zero, Vector3.Zero, hasEdits: false, previous: null, selected);
+
+        Check(selected.Count > 0, $"LOD selected {selected.Count} chunks");
+        Check(selected.Count < 2500, $"LOD working set stays bounded ({selected.Count} chunks)");
+
+        var sectorKeys = new HashSet<VoxelSectorKey>();
+        foreach (VoxelChunkKey key in selected)
+            sectorKeys.Add(VoxelSectorKey.For(key, 4));
+
+        Check(sectorKeys.Count < selected.Count,
+            $"LOD selection merges into {sectorKeys.Count} sectors");
+
+        bool fine = false;
+        bool coarse = false;
+        var histogram = new Dictionary<int, int>();
+        foreach (VoxelChunkKey key in selected)
+        {
+            histogram[key.Level] = histogram.GetValueOrDefault(key.Level) + 1;
+            if (key.Level == 0) fine = true;
+            if (key.Level > 0) coarse = true;
+        }
+
+        Console.WriteLine("       levels: " + string.Join(", ",
+            System.Linq.Enumerable.Select(histogram, pair => $"L{pair.Key}={pair.Value}")));
+
+        Check(fine, "LOD keeps full detail near the view");
+        Check(coarse, "LOD coarsens with distance");
+
+        // Leaves must be disjoint: no selected chunk may sit inside another.
+        var set = new HashSet<VoxelChunkKey>(selected);
+        int overlaps = 0;
+        foreach (VoxelChunkKey key in selected)
+        {
+            VoxelChunkKey ancestor = key;
+            for (int i = 0; i < 24 && ancestor.Level < 20; i++)
+            {
+                ancestor = ancestor.Parent;
+                if (set.Contains(ancestor))
+                {
+                    overlaps++;
+                    break;
+                }
+            }
+        }
+
+        Check(overlaps == 0, $"LOD leaves are disjoint (overlaps={overlaps})");
+    }
+
+    /// <summary>
+    /// Every point on the surface has to be inside exactly one selected chunk,
+    /// or the planet has a hole that no seam test would see.
+    /// </summary>
+    private static void CheckLodSelectionCoversTheCrust()
+    {
+        VoxelPlanetSettings settings = BuildLargeSettings();
+        var view = new VoxelLodView(new Vector3(settings.Radius, 0f, 0f), 32f, 200f);
+        var selected = new List<VoxelChunkKey>();
+
+        VoxelLodSelection.Select(
+            settings, view, Vector3.Zero, Vector3.Zero, hasEdits: false, previous: null, selected);
+
+        var boxes = new List<(Vector3 Min, Vector3 Max)>(selected.Count);
+        foreach (VoxelChunkKey key in selected)
+        {
+            Vector3 min = key.Origin(settings);
+            boxes.Add((min, min + new Vector3(key.Size(settings))));
+        }
+
+        int uncovered = 0;
+        const int Directions = 96;
+        for (int i = 0; i < Directions; i++)
+        {
+            float y = 1f - 2f * (i + 0.5f) / Directions;
+            float radius = MathF.Sqrt(MathF.Max(0f, 1f - y * y));
+            float angle = i * 2.39996323f;
+            var direction = new Vector3(radius * MathF.Cos(angle), y, radius * MathF.Sin(angle));
+            Vector3 point = direction * settings.Radius;
+
+            bool covered = false;
+            foreach (var (min, max) in boxes)
+            {
+                if (point.X >= min.X && point.X <= max.X &&
+                    point.Y >= min.Y && point.Y <= max.Y &&
+                    point.Z >= min.Z && point.Z <= max.Z)
+                {
+                    covered = true;
+                    break;
+                }
+            }
+
+            if (!covered)
+                uncovered++;
+        }
+
+        Check(uncovered == 0, $"LOD selection covers the surface ({uncovered}/{Directions} points uncovered)");
+    }
+
+    private static void CheckSkirtAddsGeometry()
+    {
+        VoxelTerrain terrain = BuildTerrain();
+        if (!terrain.EnumerateSurfaceChunks(2).Any(out VoxelChunkKey key))
+        {
+            Fail("no level-2 chunk to skirt");
+            return;
+        }
+
+        VoxelMeshData plain = terrain.BuildChunkMesh(key);
+        VoxelMeshData skirted = terrain.BuildChunkMesh(key, skirt: true);
+
+        Check(plain.TriangleCount > 0, $"{key} meshes at level 2");
+        Check(skirted.TriangleCount > plain.TriangleCount,
+            $"skirt adds {skirted.TriangleCount - plain.TriangleCount} triangles");
+
+        // Every open border edge of the plain mesh must be backed by skirt
+        // geometry, or the apron has a hole exactly where it is needed.
+        var plainEdges = EdgeCounts(plain);
+        var skirtedEdges = EdgeCounts(skirted);
+
+        int openEdges = 0;
+        int uncovered = 0;
+        foreach (var (edge, count) in plainEdges)
+        {
+            if (count != 1)
+                continue;
+
+            openEdges++;
+            if (!skirtedEdges.TryGetValue(edge, out int after) || after < 3)
+                uncovered++;
+        }
+
+        Check(openEdges > 0, $"{key} has {openEdges} open border edge(s) to skirt");
+        Check(uncovered == 0, $"skirt covers every open border edge (missed={uncovered})");
+    }
+
+    private static Dictionary<(uint, uint), int> EdgeCounts(VoxelMeshData mesh)
+    {
+        var counts = new Dictionary<(uint, uint), int>();
+
+        for (int i = 0; i + 2 < mesh.Indices.Length; i += 3)
+        {
+            Add(mesh.Indices[i], mesh.Indices[i + 1]);
+            Add(mesh.Indices[i + 1], mesh.Indices[i + 2]);
+            Add(mesh.Indices[i + 2], mesh.Indices[i]);
+        }
+
+        return counts;
+
+        void Add(uint a, uint b)
+        {
+            (uint, uint) key = a < b ? (a, b) : (b, a);
+            counts[key] = counts.TryGetValue(key, out int count) ? count + 1 : 1;
+        }
+    }
+
+    private static void CheckRaycastSkipsTheCore()
+    {
+        VoxelPlanetSettings settings = BuildLargeSettings();
+        var terrain = new VoxelTerrain(settings);
+
+        var outside = new Vector3(settings.Radius + 500f, 0f, 0f);
+        bool hit = terrain.Raycast(outside, -Vector3.UnitX, 2000f, out VoxelHit nearHit);
+        Check(hit, "ray from outside hits the planet");
+        if (hit)
+        {
+            Check(MathF.Abs(nearHit.Distance - 500f) < 1.5f,
+                $"near hit at the shell ({nearHit.Distance:F2} m from a 500 m stand-off)");
+        }
+
+        // From the centre the ray starts inside solid. The tool semantics skip
+        // to the first air and look for the NEXT surface, so a ray that only
+        // ever leaves the planet has nothing to report.
+        bool fromCore = terrain.Raycast(Vector3.Zero, Vector3.UnitX, 2000f, out _);
+        Check(!fromCore, "ray from the core does not hit the skin it starts inside");
+
+        // A tunnel is the case the shell skip must not break: the ray starts in
+        // air inside the crust and has to find the far wall of the hole.
+        var cave = new Vector3(settings.Radius - 2f, 0f, 0f);
+        terrain.Apply(VoxelBrush.Dig(cave, 6f, 4f));
+        bool wall = terrain.Raycast(
+            new Vector3(settings.Radius - 1f, 0f, 0f),
+            -Vector3.UnitX,
+            100f,
+            out VoxelHit wallHit);
+
+        Check(wall, $"ray inside a dug tunnel finds the wall ({wallHit.Distance:F2} m)");
+
+        bool miss = terrain.Raycast(new Vector3(settings.Radius + 10f, 0f, 0f), Vector3.UnitX, 100f, out _);
+        Check(!miss, "ray pointing away misses");
+    }
+
+    /// <summary>
+    /// A brush has to reach every cached LOD that samples the edited voxels.
+    /// Missing this is how a crater vanishes the moment you step back.
+    /// </summary>
+    private static void CheckBrushUpdatesCoarseCachedChunk()
+    {
+        VoxelPlanetSettings settings = BuildLargeSettings();
+        var terrain = new VoxelTerrain(settings);
+        var brush = VoxelBrush.Dig(new Vector3(settings.Radius, 0f, 0f), 8f, 2f);
+
+        var key = new VoxelChunkKey(
+            (int)MathF.Floor(settings.Radius / settings.ChunkSizeFor(2)),
+            0, 0, 2);
+
+        float[] before = (float[])terrain.GetChunkSamples(key).Clone();
+        terrain.Apply(brush);
+        float[] after = terrain.GetChunkSamples(key);
+
+        bool changed = false;
+        for (int i = 0; i < before.Length && !changed; i++)
+            changed = MathF.Abs(before[i] - after[i]) > 1e-4f;
+
+        Check(changed, "brush reaches a cached level-2 chunk");
+    }
+
+    /// <summary>
+    /// The exact settings the VoxelPlanet sample ships, so the documented
+    /// chunk counts are measured rather than guessed.
+    /// </summary>
+    private static void CheckSampleScaleSelection()
+    {
+        VoxelPlanetSettings settings = new()
+        {
+            Radius = 500f,
+            VoxelSize = 1f,
+            ChunkCells = 16,
+            NoiseAmplitude = 12f,
+            NoiseFrequency = 0.03f,
+            NoiseOctaves = 3,
+            CrustThickness = 8f,
+            DetailDistance = 64f,
+            ViewDistance = 600f,
+            MaxLoadedChunks = 4000,
+        };
+
+        int fullResolution = 0;
+        foreach (VoxelChunkKey _ in new VoxelTerrain(settings).EnumerateSurfaceChunks(0))
+            fullResolution++;
+
+        var view = new VoxelLodView(new Vector3(settings.Radius, 0f, 0f), 64f, 600f, 1.25f, 4000);
+        var selected = new List<VoxelChunkKey>();
+        VoxelLodSelection.Select(
+            settings, view, Vector3.Zero, Vector3.Zero, hasEdits: false, previous: null, selected);
+
+        var sectors = new HashSet<VoxelSectorKey>();
+        foreach (VoxelChunkKey key in selected)
+            sectors.Add(VoxelSectorKey.For(key, 4));
+
+        Console.WriteLine(
+            $"       sample scale: full-res={fullResolution}, selected={selected.Count}, " +
+            $"sectors={sectors.Count}");
+
+        Check(selected.Count > 0, "sample scale selection is non-empty");
+        Check(selected.Count < fullResolution,
+            $"sample scale selects less than full resolution ({selected.Count} < {fullResolution})");
+        Check(sectors.Count < selected.Count / 2,
+            $"sector merging cuts draw items to {sectors.Count}");
+    }
+
+    /// <summary>
+    /// Sector merging has to keep every vertex and every triangle, offset into
+    /// sector space, because a lost triangle is a hole in the only draw item.
+    /// </summary>
+    private static void CheckSectorMerge()
+    {
+        var a = new VoxelMeshData(
+            new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 },
+            new uint[] { 0, 1, 2 },
+            new double[] { 0, 0, 1, 0, 0, 1, 0, 0, 1 },
+            new double[] { 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1 });
+
+        var b = new VoxelMeshData(
+            new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 },
+            new uint[] { 0, 1, 2 },
+            new double[] { 0, 0, 1, 0, 0, 1, 0, 0, 1 },
+            new double[] { 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1 });
+
+        var merged = VoxelSectorBuilder.Build(new List<(VoxelMeshData, Vector3)>
+        {
+            (a, Vector3.Zero),
+            (b, new Vector3(10f, 0f, 0f)),
+        });
+
+        Check(merged.VertexCount == 6, $"sector keeps all vertices ({merged.VertexCount})");
+        Check(merged.TriangleCount == 2, $"sector keeps all triangles ({merged.TriangleCount})");
+        Check(merged.Positions[9] == 10, "sector offsets the second chunk into sector space");
+        Check(merged.Indices[3] == 3, "sector rebases the second chunk's indices");
+        Check(merged.Colors[12] == 0 && merged.Colors[13] == 1,
+            "sector keeps the second chunk's colour");
+
+        Check(
+            VoxelSectorKey.For(new VoxelChunkKey(-1, -1, -1), 4) ==
+            new VoxelSectorKey(0, -1, -1, -1),
+            "sector grouping floors negative chunk coordinates");
+    }
+
+    /// <summary>
+    /// The package has to boot, select, stream and stream-out with no renderer
+    /// and no camera. This is the path the package's own tests never touched:
+    /// the selection and the ECS glue together.
+    /// </summary>
+    private static void CheckComponentStreamsChunks()
+    {
+        var root = new GameRoot();
+        var world = new World("Voxel") { TickingEnabled = true };
+        root.Worlds.Add(world);
+        root.SelectWorld(world);
+
+        var element = new Element("Planet");
+        var planet = new VoxelPlanetComponent
+        {
+            Radius = 12f,
+            VoxelSize = 1f,
+            ChunkCells = 8,
+            NoiseAmplitude = 0f,
+            CrustThickness = 1f,
+            DetailDistance = 16f,
+            ViewDistance = 32f,
+            MaxLoadedChunks = 512,
+            ChunksPerTick = 64,
+            SelectionInterval = 0.01f,
+            AutoViewpoint = true,
+            ThreadedMeshing = true,
+            SectorMerging = true,
+            SectorChunks = 2,
+            SectorsPerTick = 8,
+        };
+
+        element.AddComponent(planet);
+        world.AddElement(element);
+        root.Initialize();
+
+        for (int i = 0; i < 600 && (planet.ChunkCount == 0 || planet.SectorCount == 0); i++)
+            root.FixedUpdate(1f / 60f);
+
+        Check(planet.IsBuilt, "planet component builds headless");
+        Check(planet.ChunkCount > 0, $"component streams {planet.ChunkCount} chunk(s)");
+        Check(planet.SectorCount > 0, $"component merges {planet.SectorCount} sector(s)");
+        Check(planet.SectorCount < planet.ChunkCount,
+            $"sector merging reduces draw items ({planet.SectorCount} < {planet.ChunkCount})");
+        Check(planet.ChunkCount <= planet.SelectedChunkCount,
+            $"loaded {planet.ChunkCount} never exceeds selected {planet.SelectedChunkCount}");
+        Check(planet.SelectedChunkCount <= 512,
+            $"selection respects the cap ({planet.SelectedChunkCount})");
+        Check(planet.Terrain?.CachedChunkCount > 0,
+            $"cached grids exist while chunks are loaded ({planet.Terrain?.CachedChunkCount})");
+
+        world.DetachAll();
     }
 
     private static void CheckBrushCarvesAndRemeshes()
@@ -207,6 +580,21 @@ internal static class Program
         NoiseFrequency = 0.055f,
         CrustThickness = 1f,
     });
+
+    /// <summary>A planet big enough that full-resolution chunks would be a
+    /// problem, with a flat surface so coverage checks have exact answers.</summary>
+    private static VoxelPlanetSettings BuildLargeSettings() => new()
+    {
+        Radius = 500f,
+        VoxelSize = 1f,
+        ChunkCells = 8,
+        Seed = 1207,
+        NoiseAmplitude = 0f,
+        NoiseFrequency = 0.055f,
+        CrustThickness = 4f,
+        DetailDistance = 32f,
+        ViewDistance = 200f,
+    };
 
     private static Vector3 Read(double[] positions, uint index) => new(
         (float)positions[index * 3],

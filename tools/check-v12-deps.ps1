@@ -6,7 +6,7 @@
 # Examples:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-v12-deps.ps1 -Renderer novav2
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-v12-deps.ps1 -Renderer novav2 -Source V12-Samples/VoxelPlanet/bin/Debug/net10.0
-#   powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-v12-deps.ps1 -Target C:/path/to/renderer -Packages -Strict
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-v12-deps.ps1 -Target <path-to-renderer> -Packages -Strict
 [CmdletBinding()]
 param(
     # Renderer slot under ~/.purr/renderers to audit.

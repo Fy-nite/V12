@@ -1,0 +1,22 @@
+{
+  "id": "acme.vehicles",
+  "name": "Acme Vehicles",
+  "version": "0.1.0",
+  "engine": "1.0.0",
+  "author": "V12",
+  "description": "Drivable vehicle prefabs baked from V12.Vehicle presets.",
+  "prefabs": [
+    {
+      "name": "acme.sedan",
+      "display": "Sedan",
+      "category": "Vehicles",
+      "source": "prefabs/acme.sedan.xml",
+      "parameters": []
+    }
+  ],
+  "scripts": [],
+  "assets": {},
+  "requires": [
+    "V12.Vehicle"
+  ]
+}

@@ -1,7 +1,6 @@
 ﻿using System.Numerics;
 using V12.Basic.Player;
 using V12.Components;
-using V12.Components.Renderables;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Input;
@@ -44,7 +43,6 @@ public sealed class MultiplayerPlayerController : ComponentBase
     private IWorldElement? _xrRightHand;
     private bool _hasXr;
     private bool _remoteAvatar;
-    private bool _localHandsHidden;
     private bool _adoptedAvatarSpawn;
     private bool _positionSeeded;
     private Vector3 _position;
@@ -115,11 +113,9 @@ public sealed class MultiplayerPlayerController : ComponentBase
             _lastMoveZ = 0f;
         }
 
-        // The host's own avatar is visible and the local XR hands would
-        // otherwise render on top of it. A client hides its remote avatar
-        // instead and keeps its local rig visible.
-        if (!remote)
-            HideLocalHandVisuals();
+        // The local XR rig hands are the visible pair for every peer. The
+        // replicated avatar's hands are hidden on the owning client by its
+        // LocalViewOverrideComponent, so there is no second pair to hide here.
 
         // In VR the local XR origin is authoritative; copying the replicated
         // avatar into it would feed the body offset back into the rig every
@@ -142,6 +138,17 @@ public sealed class MultiplayerPlayerController : ComponentBase
 
         FollowAvatar();
     }
+
+    /// <summary>The avatar this peer controls, or null before the welcome resolves.</summary>
+    internal IWorldElement? Avatar => _avatar;
+
+    /// <summary>
+    /// Point the controller at a replacement element after a world snapshot.
+    /// Unlike <see cref="SetAvatar"/> this keeps the prediction queue, sequence
+    /// and current position: the rig did not move, only the replicated element
+    /// was rebuilt by the snapshot.
+    /// </summary>
+    internal void RebindAvatar(IWorldElement avatar) => _avatar = avatar;
 
     private static InputService? Input() =>
         GameRoot.Instance?.Registry.Get<InputService>();
@@ -218,8 +225,6 @@ public sealed class MultiplayerPlayerController : ComponentBase
         {
             ResolveXrRig();
             _hasXr = _xrHead != null;
-            if (_avatar != null && !_remoteAvatar)
-                HideLocalHandVisuals();
         }
         else
         {
@@ -533,23 +538,6 @@ public sealed class MultiplayerPlayerController : ComponentBase
             return null;
 
         return MultiplayerRigPose.Capture(_owner, _xrHead, _xrLeftHand, _xrRightHand);
-    }
-
-    private void HideLocalHandVisuals()
-    {
-        if (_localHandsHidden || _owner is null)
-            return;
-
-        _localHandsHidden = true;
-        foreach (string name in new[] { "LeftHand", "RightHand" })
-        {
-            var hand = _owner.FindChildByNameRecursive(name);
-            if (hand is null) continue;
-
-            foreach (var component in hand.Components.ToArray())
-                if (component is MeshRendererComponent or MeshComponent)
-                    hand.RemoveComponent(component);
-        }
     }
 
     private void ResolveXrRig()

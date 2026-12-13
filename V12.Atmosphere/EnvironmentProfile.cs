@@ -57,20 +57,41 @@ namespace V12.Atmosphere
         /// <summary>
         /// Sample this atmosphere at an altitude above the surface, in metres.
         /// Above the atmosphere the result is vacuum (no pressure, no density).
+        /// The temperature eases from the tropopause value to the deep-space
+        /// baseline over a few scale heights instead of snapping to -270 C at
+        /// the vacuum threshold. Vacuum has no gas temperature, but a planet's
+        /// upper atmosphere does not jump to deep space in one metre.
         /// </summary>
         public EnvironmentSample SampleAtAltitude(double altitudeMetres)
         {
             double h = Math.Max(0, altitudeMetres);
             double pressure = SeaLevelPressureKPa * Math.Exp(-h / ScaleHeight);
-
-            if (pressure < VacuumThresholdKPa)
-                return EnvironmentSample.Vacuum;
-
             double density = SeaLevelDensity * Math.Exp(-h / ScaleHeight);
+
             // Lapse only near the surface; clamp so high altitude does not go
             // absurdly cold (a real atmosphere has a tropopause).
             double temperature = SeaLevelTemperatureC - LapseRatePerKm * (h / 1000.0);
             temperature = Math.Max(-90.0, temperature);
+
+            if (pressure < VacuumThresholdKPa)
+            {
+                // The altitude where the profile crosses its vacuum threshold.
+                // Negative or infinite profiles (no gas, no threshold) start the
+                // blend at sea level so they still reach the baseline smoothly.
+                double thresholdAltitude = VacuumThresholdKPa > 0 && SeaLevelPressureKPa > VacuumThresholdKPa
+                    ? ScaleHeight * Math.Log(SeaLevelPressureKPa / VacuumThresholdKPa)
+                    : 0;
+
+                const double transitionScaleHeights = 4.0;
+                double span = Math.Max(1.0, ScaleHeight * transitionScaleHeights);
+                double t = Math.Clamp((h - thresholdAltitude) / span, 0.0, 1.0);
+                double vacuumTemperature = temperature
+                    + (EnvironmentSample.Vacuum.TemperatureC - temperature) * t;
+
+                return new EnvironmentSample(
+                    FluidType.Vacuum, 0f, 0f, (float)vacuumTemperature, 0f,
+                    System.Numerics.Vector3.Zero);
+            }
 
             return new EnvironmentSample(
                 FluidType.Air,
