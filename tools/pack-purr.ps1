@@ -62,7 +62,7 @@ $projects = @(
     @{ Path = "V12.Atmosphere/V12.Atmosphere.csproj"; PackageId = "Finite.V12.Atmosphere" }
     @{ Path = "V12.Basic/V12.Basic.csproj"; PackageId = "Finite.V12.Basic" }
     @{ Path = "V12.Vehicle/V12.Vehicle.csproj"; PackageId = "Finite.V12.Vehicle" }
-    @{ Path = "V12.Basic/libs/V12.Bindings/V12.Bindings.csproj"; PackageId = "Finite.V12.Bindings" }
+    @{ Path = "V12.Bindings/V12.Bindings.csproj"; PackageId = "Finite.V12.Bindings" }
     @{ Path = "V12.Voxel/V12.Voxel.csproj"; PackageId = "Finite.V12.Voxel" }
     @{ Path = "V12.Voxel.Physics/V12.Voxel.Physics.csproj"; PackageId = "Finite.V12.Voxel.Physics" }
     @{ Path = "V12.Skeletal/V12.Skeletal.csproj"; PackageId = "Finite.V12.Skeletal" }

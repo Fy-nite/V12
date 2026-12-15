@@ -106,6 +106,10 @@ in and out around a viewpoint, and pumps the remesh queue from
 | `SelectionInterval` | 0.15 s | seconds between LOD selection passes |
 | `AutoViewpoint` | true | follow the world's current camera, or the local player when no camera is current (XR) |
 | `Focus` | origin | planet-local viewpoint when `AutoViewpoint` is off |
+| `AutoFocusAnchors` | true | also keep detail around every `ILodFocusAnchor` in the world (vehicles) |
+| `AnchorDetailDistance` | 0 | metres of detail around an anchor that sets no radius; 0 = two chunks |
+| `MaxFocusAnchors` | 8 | upper bound on anchors followed at once |
+| `AnchorScanInterval` | 0.25 s | seconds between rescans for anchors |
 | `Skirts` | true | hang aprons where a chunk borders a coarser ring |
 | `SectorMerging` | true | merge chunks into one mesh per sector before drawing |
 | `SectorChunks` | 4 | chunks per sector edge; up to 64 chunks per draw item |
@@ -130,6 +134,9 @@ Read-only state:
 | `LastRemeshMilliseconds` | wall time of the most recent remesh batch |
 | `LastStreamMilliseconds` | wall time of the most recent streaming batch |
 | `Viewpoint` / `HasViewpoint` | planet-local point LOD and collision follow |
+| `FocusAnchorCount` | vehicles/anchors currently followed |
+| `GetFocusAnchors(list)` | copies active anchors in planet-local metres |
+| `RefreshFocusAnchors()` | rescan anchors on the next fixed step |
 | `TryGetChunk(key, out mesh)` | looks up a loaded chunk mesh |
 | `GetLoadedChunkKeys()` | snapshot of loaded chunk keys for late adapters |
 
@@ -270,8 +277,9 @@ are per-voxel overrides and do not care where the base surface came from.
    level covers the whole planet.
 3. **Streaming.** The component diffs selection against the loaded set and
    streams under a per-tick budget, destroying far chunks and creating near ones.
-   The initial fill goes coarsest-first so the planet appears whole immediately.
-   Unloaded chunks release their density grid.
+   The initial fill is nearest-first too, so the ground under the viewer is
+   meshed and collidable before the far coarse shell. Unloaded chunks release
+   their density grid.
 4. **Chunk meshing.** Each chunk caches an `(n + 2)^3` density grid with a
    one-cell border. `VoxelSurfaceNets` emits one vertex per active cell and one
    quad per sign-changing grid edge. Quads are owned by the chunk containing
@@ -437,6 +445,34 @@ thread.
 chunk events and gives level-0 chunks inside `CollisionRadius` a static
 `MeshShape.Custom` body. It references only `V12.Voxel` and `V12-Engine`, so the
 voxel package stays physics-free and a headless server can ignore it.
+
+Collision follows the planet's focus anchors too. A vehicle is an engine-level
+`ILodFocusAnchor`, so the planet keeps a tight level-0 ring around it and the
+collider builds bodies there even when the camera is elsewhere. The anchor's
+radius is clamped to `CollisionRadius`, and each anchor's body ring stays one
+chunk inside its own detail ring so it never rests on a skirt.
+
+## Focus anchors
+
+One camera is not always the whole story. Any element with a component
+implementing `V12.Core.Core.Interfaces.ILodFocusAnchor` gets an extra full-detail
+point: the planet unions it into LOD selection, streams its chunks first, and
+`VoxelColliderComponent` gives it static bodies.
+
+`VehicleComponent` implements the contract, so cars work with no game code. For
+anything else, attach `VoxelFocusAnchorComponent` to the element (no code, fully
+WorldML-authorable):
+
+```xml
+<Element name="AICar">
+  <Component type="VoxelFocusAnchorComponent" Radius="24" />
+</Element>
+```
+
+Or implement `ILodFocusAnchor` directly if the element already has a component
+that knows where it is. `AutoFocusAnchors` turns discovery off; `MaxFocusAnchors`
+bounds the count; `AnchorDetailDistance` sets the default radius (two chunks).
+The full guide is in [`Docs/LOD_FOCUS_ANCHORS.md`](../Docs/LOD_FOCUS_ANCHORS.md).
 
 ## Persistence and replication
 

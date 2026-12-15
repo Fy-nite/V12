@@ -16,7 +16,15 @@ public readonly record struct VoxelLodView(
     int MaxChunks = 6000);
 
 /// <summary>
-/// Chooses which chunks to have loaded for one viewpoint.
+/// An extra point that must stay at the finest LOD even when the main viewpoint
+/// is elsewhere: a vehicle, a remote player, a rolling prop. Positions are
+/// planet-local metres; the radius is the level-0 ring it asks for.
+/// </summary>
+public readonly record struct VoxelLodFocus(Vector3 Position, float DetailDistance);
+
+/// <summary>
+/// Chooses which chunks to have loaded for one viewpoint, plus any extra focus
+/// anchors (vehicles, remote players) that need their own level-0 ring.
 ///
 /// This is a distance-driven octree over the existing chunk grid. A node is
 /// subdivided while the viewpoint is inside
@@ -44,6 +52,7 @@ public static class VoxelLodSelection
         public Vector3 EditMax;
         public bool HasEdits;
         public HashSet<VoxelChunkKey>? Previous;
+        public IReadOnlyList<VoxelLodFocus>? Focuses;
         public List<VoxelChunkKey> Results;
 
         public void Visit(int x, int y, int z, int level)
@@ -67,10 +76,42 @@ public static class VoxelLodSelection
             bool touchesEdits = HasEdits && BoxesOverlap(
                 ox, oy, oz, size, EditMin.X, EditMin.Y, EditMin.Z, EditMax.X, EditMax.Y, EditMax.Z);
 
-            if (!touchesCrust && !containsViewpoint && !touchesEdits)
-                return;
-
             var key = new VoxelChunkKey(x, y, z, level);
+            bool wasLeaf = Previous != null && Previous.Contains(key);
+            bool containsFocus = false;
+            bool focusWantsSplit = false;
+
+            if (Focuses is { Count: > 0 } focuses)
+            {
+                // A focus splits the tree exactly like a second viewpoint: a
+                // level-L node subdivides while the focus is inside
+                // DetailDistance * 2^(level-1), which is the same rule that
+                // gives the main view its level-0 ring at DetailDistance.
+                float levelScale = level > 0 ? 1 << (level - 1) : 0;
+
+                for (int i = 0; i < focuses.Count; i++)
+                {
+                    VoxelLodFocus focus = focuses[i];
+                    float focusDistance = DistanceToBox(focus.Position, ox, oy, oz, size);
+
+                    if (focusDistance <= 0.001f)
+                        containsFocus = true;
+
+                    if (levelScale <= 0)
+                        continue;
+
+                    float splitDistance = MathF.Max(Settings.ChunkSize, focus.DetailDistance) * levelScale;
+                    if (wasLeaf)
+                        splitDistance /= Hysteresis;
+
+                    splitDistance = MathF.Min(splitDistance, ViewDistance);
+                    if (focusDistance < splitDistance)
+                        focusWantsSplit = true;
+                }
+            }
+
+            if (!touchesCrust && !containsViewpoint && !containsFocus && !touchesEdits)
+                return;
 
             if (level <= 0 || Results.Count >= MaxChunks)
             {
@@ -85,13 +126,13 @@ public static class VoxelLodSelection
             // Level 1's split radius is DetailDistance itself: its children are
             // level-0 leaves, so the finest ring really is DetailDistance wide.
             // Each level outward doubles it.
-            float splitDistance = DetailDistance * (1 << (level - 1));
-            if (Previous != null && Previous.Contains(key))
-                splitDistance /= Hysteresis;
+            float splitDistanceMain = DetailDistance * (1 << (level - 1));
+            if (wasLeaf)
+                splitDistanceMain /= Hysteresis;
 
-            splitDistance = MathF.Min(splitDistance, ViewDistance);
+            splitDistanceMain = MathF.Min(splitDistanceMain, ViewDistance);
 
-            if (distance < splitDistance)
+            if (distance < splitDistanceMain || focusWantsSplit)
             {
                 for (int i = 0; i < 8; i++)
                 {
@@ -117,6 +158,27 @@ public static class VoxelLodSelection
     public static void Select(
         VoxelPlanetSettings settings,
         in VoxelLodView view,
+        Vector3 editMin,
+        Vector3 editMax,
+        bool hasEdits,
+        HashSet<VoxelChunkKey>? previous,
+        List<VoxelChunkKey> results)
+    {
+        Select(settings, view, focuses: null, editMin, editMax, hasEdits, previous, results);
+    }
+
+    /// <summary>
+    /// Same selection with extra detail points (vehicles, remote players). Each
+    /// focus refines the tree around itself independently of the main viewpoint,
+    /// so a camera far from a car still gets level-0 chunks under the car. The
+    /// result stays a mutually exclusive octree: a node is either a leaf or
+    /// subdivided, so a focus cannot stack an L0 chunk on top of a parent the
+    /// main view already selected.
+    /// </summary>
+    public static void Select(
+        VoxelPlanetSettings settings,
+        in VoxelLodView view,
+        IReadOnlyList<VoxelLodFocus>? focuses,
         Vector3 editMin,
         Vector3 editMax,
         bool hasEdits,
@@ -149,6 +211,7 @@ public static class VoxelLodSelection
             EditMax = editMax,
             HasEdits = hasEdits,
             Previous = previous,
+            Focuses = focuses,
             Results = results,
         };
 

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>V12.Bindings</AssemblyName>
+    <RootNamespace>V12.Bindings</RootNamespace>
+    <PackageId>Finite.V12.Bindings</PackageId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.11.0" />
+    <ProjectReference Include="..\V12.Basic\V12.Basic.csproj" />
+  </ItemGroup>
+
+</Project>

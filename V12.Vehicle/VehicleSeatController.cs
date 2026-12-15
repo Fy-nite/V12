@@ -1,19 +1,27 @@
 using System;
 using System.Numerics;
+using V12.Basic.Components;
 using V12.Basic.Player;
+using V12.Basic.Tools;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Input;
+using V12.Core.Interfaces.Physics;
 
 namespace V12.Vehicle;
 
 /// <summary>
-/// Nearest-seat entry for a player rig. Put it on the player element (or on the
-/// element that carries <see cref="PlayerRigComponent"/>): the seat key sits the
-/// rig in the closest unoccupied <see cref="SeatComponent"/> and the same key
-/// stands it back up.
-///
+/// Seat entry for a player rig. Put it on the player element (or on the element
+/// that carries <see cref="PlayerRigComponent"/>): the seat key sits the rig in
+/// the closest unoccupied <see cref="SeatComponent"/> and the same key stands it
+/// back up.
+/// <para>
+/// With <see cref="RequireAim"/> the press only takes a seat on the carrier under
+/// the player's aim, which is the "look at the car, press use" interaction, and
+/// <see cref="ActionName"/> binds the same toggle to a named action so a game or
+/// host owns the binding instead of the component owning a private key.
+/// </para>
 /// This is the reusable half of a vehicle demo's controller: no HUD, no palette
 /// and no element names. <see cref="SeatComponent.TryEnter"/> still owns the
 /// anchoring, body suspension and exit placement, so a bench or a boat seat works
@@ -29,6 +37,24 @@ public sealed class VehicleSeatController : ComponentBase
 
     /// <summary>Keyboard key that enters and leaves a seat. Set before attach.</summary>
     public InputKey SeatKey { get; set; } = InputKey.F;
+
+    /// <summary>
+    /// Optional logical action name (for example <c>"interact"</c>) bound next
+    /// to <see cref="SeatKey"/>. A host or the game's own action system can
+    /// publish the name, so the seat follows one game-wide binding instead of a
+    /// private key. Empty disables the named source.
+    /// </summary>
+    public string ActionName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Only enter a seat whose carrier the player is aiming at. Turn it on for
+    /// "look at the car, press the key" interaction; leave it off to enter the
+    /// nearest seat in <see cref="Reach"/>. Leaving a seat never needs aim.
+    /// </summary>
+    public bool RequireAim { get; set; }
+
+    /// <summary>Length of the aim ray when <see cref="RequireAim"/> is on, world units.</summary>
+    public float AimRange { get; set; } = 20f;
 
     /// <summary>Gamepad button that enters and leaves a seat. Set before attach.</summary>
     public GamepadButton SeatButton { get; set; } = GamepadButton.Y;
@@ -173,19 +199,52 @@ public sealed class VehicleSeatController : ComponentBase
         if (ResolveRig() is not { } rig || Owner is not { } owner)
             return false;
 
+        // An aim-gated controller only considers seats on the carrier the player
+        // is pointing at, so a bench behind the player never wins over the car
+        // under the crosshair.
+        IWorldElement? aimed = null;
+        if (RequireAim && !TryGetAimedElement(rig, out aimed))
+            return false;
+
         float bestDistance = Reach * Reach;
         var world = GameRoot.Instance?.GetWorldForElement(owner);
         if (world is not null)
         {
             foreach (var element in world.Root)
-                VisitForSeat(element, rig.Body.Position, ref seat, ref bestDistance);
+                VisitForSeat(element, rig.Body.Position, aimed, ref seat, ref bestDistance);
         }
         else
         {
-            VisitForSeat(owner.GetRoot(), rig.Body.Position, ref seat, ref bestDistance);
+            VisitForSeat(owner.GetRoot(), rig.Body.Position, aimed, ref seat, ref bestDistance);
         }
 
         return seat is not null;
+    }
+
+    /// <summary>The element under the player's aim ray, if anything is in range.</summary>
+    private bool TryGetAimedElement(PlayerRigComponent rig, out IWorldElement? aimed)
+    {
+        aimed = null;
+
+        var root = GameRoot.Instance;
+        var physics = root?.Registry.Get<IPhysicsBackend>();
+        if (root is null || physics is null || rig.Owner is not { } player)
+            return false;
+
+        bool xr = player.GetComponent<PlayerViewRigComponent>()?.IsXr == true;
+        var aim = ToolAim.PlayerAim(player, xr);
+        var ray = new Ray { Origin = aim.Origin, Direction = aim.Direction, MaxDistance = AimRange };
+
+        // The camera sits inside the player's own capsule, so exclude its body
+        // or the first hit is always the player.
+        var ignoreBody = player.GetComponent<PhysicsBodyComponent>()?.Body;
+
+        if (!physics.Raycast(ray, ignoreBody, out var hit) || hit.Body is null)
+            return false;
+
+        aimed = root.FindElement(e =>
+            ReferenceEquals(e.GetComponent<PhysicsBodyComponent>()?.Body, hit.Body));
+        return aimed is not null;
     }
 
     // ── Wiring ────────────────────────────────────────────────────────────────
@@ -201,6 +260,8 @@ public sealed class VehicleSeatController : ComponentBase
 
         var actions = new InputActionMap { Name = "VehicleSeatController" };
         actions.BindButton("Seat", SeatKey);
+        if (!string.IsNullOrWhiteSpace(ActionName))
+            actions.AddButton("Seat", ActionName);
         if (UseGamepad)
             actions.AddButton("Seat", SeatButton);
 
@@ -244,10 +305,12 @@ public sealed class VehicleSeatController : ComponentBase
     private void VisitForSeat(
         IWorldElement element,
         Vector3 position,
+        IWorldElement? aimed,
         ref SeatComponent? best,
         ref float bestDistance)
     {
-        if (element.GetComponent<SeatComponent>() is { } seat && !seat.IsOccupied)
+        if (element.GetComponent<SeatComponent>() is { } seat && !seat.IsOccupied
+            && (!RequireAim || SharesCarrier(aimed, seat.Owner)))
         {
             if (!RequireVehicle || FindVehicle(seat) is not null)
             {
@@ -261,7 +324,28 @@ public sealed class VehicleSeatController : ComponentBase
         }
 
         foreach (var child in element.Children)
-            VisitForSeat(child, position, ref best, ref bestDistance);
+            VisitForSeat(child, position, aimed, ref best, ref bestDistance);
+    }
+
+    /// <summary>
+    /// True when the aimed element and the seat belong to the same carrier: the
+    /// aim ray can land on the chassis body or on any child under it.
+    /// </summary>
+    private static bool SharesCarrier(IWorldElement? aimed, IWorldElement? seatElement)
+    {
+        if (aimed is null || seatElement?.Parent is not { } carrier)
+            return false;
+
+        return IsSelfOrDescendant(aimed, carrier) || IsSelfOrDescendant(carrier, aimed);
+    }
+
+    private static bool IsSelfOrDescendant(IWorldElement? candidate, IWorldElement ancestor)
+    {
+        for (var current = candidate; current is not null; current = current.Parent)
+            if (ReferenceEquals(current, ancestor))
+                return true;
+
+        return false;
     }
 
     private static VehicleComponent? FindVehicle(SeatComponent seat)

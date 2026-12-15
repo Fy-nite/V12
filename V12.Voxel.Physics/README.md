@@ -52,6 +52,14 @@ static MyGamepak()
 
 Read-only: `BodyCount`, `PendingBodyCount`.
 
+Collision follows the planet's **focus anchors** as well as the camera. A vehicle
+implements the engine `ILodFocusAnchor` contract, and any element can carry the
+`VoxelFocusAnchorComponent` from `V12.Voxel`, so `VoxelColliderComponent` builds
+the same static bodies around every car or prop, even when the camera is a
+spectator. Each anchor's ring is clamped to its own detail radius and to
+`CollisionRadius`, and stays one chunk inside the ring so a body never sits on a
+skirt. Full guide: [`Docs/LOD_FOCUS_ANCHORS.md`](../Docs/LOD_FOCUS_ANCHORS.md).
+
 ## Requirements and limits
 
 - The planet element must be uniformly scaled. A scaled planet logs a warning

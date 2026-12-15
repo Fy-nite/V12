@@ -4,7 +4,7 @@
 	<Component type="ColliderComponent" Shape="Box" Width="1.9" Height="1.2" Depth="4.4" IsTrigger="False" />
 	<Component type="PhysicsBodyComponent" BodyType="Dynamic" GravityScale="1" GroundProbeDistance="0" ContinuousKinematicMotion="False" SyncLocomotionVelocity="True" LockRotation="False" BodyMass="0" />
 	<Component type="RigidBodyComponent" Mass="1350" GravityScale="1" LinearDamping="0.004" AngularDamping="0.06" IsKinematic="False" CanSleep="False" />
-	<Component type="VehicleComponent" TirePreset="street" SurfacePreset="asphalt" TransmissionPreset="street5" MaxSteerAngle="34" HighSpeedSteerAngle="12" SteerSpeedReference="30" SteerRate="240" Downforce="0" Drag="0.32" AntiRollStiffness="9000" RequiresDriver="True" BrakeWhenEmpty="True" DriverSeatName="DriverSeat" DesktopInput="True" NullInput="False" />
+	<Component type="VehicleComponent" TirePreset="street" SurfacePreset="asphalt" TransmissionPreset="street5" MaxSteerAngle="34" HighSpeedSteerAngle="12" SteerSpeedReference="30" SteerRate="240" Downforce="0" Drag="0.32" AntiRollStiffness="16000" RequiresDriver="True" BrakeWhenEmpty="True" DriverSeatName="DriverSeat" DesktopInput="True" NullInput="False" LodFocusRadius="0" />
 		<Element name="Floor">
 			<LocalTransform>
 				<Position>0,-0.456,0</Position>
@@ -97,13 +97,13 @@
 		</Element>
 		<Element name="WheelFL">
 			<LocalTransform>
-				<Position>-0.78,-0.95,-1.325</Position>
+				<Position>-0.84,-0.68,-1.325</Position>
 				<Rotation>0,0,90</Rotation>
 				<Scale>1,1,1</Scale>
 			</LocalTransform>
-		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="True" Axle="0" DriveShare="0" BrakeShare="0.3" Handbrake="False" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="5800" Steerable="True" Axle="0" DriveShare="0" BrakeShare="0.3" Handbrake="False" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
 			<Mount>
-				<Value X="-0.78" Y="-0.57" Z="-1.325" />
+				<Value X="-0.84" Y="-0.3" Z="-1.325" />
 			</Mount>
 		</Component>
 		<Component type="CylinderMesh" name="WheelFLTire" Radius="0.34" Height="0.24" Slices="24" />
@@ -112,13 +112,13 @@
 		</Element>
 		<Element name="WheelFR">
 			<LocalTransform>
-				<Position>0.78,-0.95,-1.325</Position>
+				<Position>0.84,-0.68,-1.325</Position>
 				<Rotation>0,0,90</Rotation>
 				<Scale>1,1,1</Scale>
 			</LocalTransform>
-		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="True" Axle="0" DriveShare="0" BrakeShare="0.3" Handbrake="False" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="5800" Steerable="True" Axle="0" DriveShare="0" BrakeShare="0.3" Handbrake="False" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
 			<Mount>
-				<Value X="0.78" Y="-0.57" Z="-1.325" />
+				<Value X="0.84" Y="-0.3" Z="-1.325" />
 			</Mount>
 		</Component>
 		<Component type="CylinderMesh" name="WheelFRTire" Radius="0.34" Height="0.24" Slices="24" />
@@ -127,13 +127,13 @@
 		</Element>
 		<Element name="WheelRL">
 			<LocalTransform>
-				<Position>-0.78,-0.95,1.325</Position>
+				<Position>-0.84,-0.68,1.325</Position>
 				<Rotation>0,0,90</Rotation>
 				<Scale>1,1,1</Scale>
 			</LocalTransform>
-		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="False" Axle="1" DriveShare="0.5" BrakeShare="0.2" Handbrake="True" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="5800" Steerable="False" Axle="1" DriveShare="0.5" BrakeShare="0.2" Handbrake="True" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
 			<Mount>
-				<Value X="-0.78" Y="-0.57" Z="1.325" />
+				<Value X="-0.84" Y="-0.3" Z="1.325" />
 			</Mount>
 		</Component>
 		<Component type="CylinderMesh" name="WheelRLTire" Radius="0.34" Height="0.24" Slices="24" />
@@ -142,13 +142,13 @@
 		</Element>
 		<Element name="WheelRR">
 			<LocalTransform>
-				<Position>0.78,-0.95,1.325</Position>
+				<Position>0.84,-0.68,1.325</Position>
 				<Rotation>0,0,90</Rotation>
 				<Scale>1,1,1</Scale>
 			</LocalTransform>
-		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="4200" Steerable="False" Axle="1" DriveShare="0.5" BrakeShare="0.2" Handbrake="True" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
+		<Component type="WheelComponent" Radius="0.34" Width="0.24" SuspensionLength="0.38" SuspensionTravel="0.22" SpringRate="38000" DamperRate="5800" Steerable="False" Axle="1" DriveShare="0.5" BrakeShare="0.2" Handbrake="True" TirePreset="street" GripScale="1" SpinVisual="True" SteerVisual="True">
 			<Mount>
-				<Value X="0.78" Y="-0.57" Z="1.325" />
+				<Value X="0.84" Y="-0.3" Z="1.325" />
 			</Mount>
 		</Component>
 		<Component type="CylinderMesh" name="WheelRRTire" Radius="0.34" Height="0.24" Slices="24" />
@@ -157,7 +157,7 @@
 		</Element>
 		<Element name="DriverSeat">
 			<LocalTransform>
-				<Position>0,-0.753,0.12</Position>
+				<Position>0,-0.483,0.12</Position>
 				<Rotation>0,0,0</Rotation>
 				<Scale>1,1,1</Scale>
 			</LocalTransform>

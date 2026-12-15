@@ -30,6 +30,7 @@ internal static class Program
         CheckMeshIsDeterministic();
         CheckLodSelectionIsBounded();
         CheckLodSelectionCoversTheCrust();
+        CheckLodSelectionFollowsFocus();
         CheckSkirtAddsGeometry();
         CheckRaycastSkipsTheCore();
         CheckBrushUpdatesCoarseCachedChunk();
@@ -270,6 +271,60 @@ internal static class Program
 
         Check(uncovered == 0, $"LOD selection covers the surface ({uncovered}/{Directions} points uncovered)");
     }
+
+    /// <summary>
+    /// A focus anchor (a vehicle) has to get its own level-0 ring while the main
+    /// viewpoint keeps its detail, and the union must stay a single octree: no
+    /// level-0 chunk may sit inside a coarser selected chunk.
+    /// </summary>
+    private static void CheckLodSelectionFollowsFocus()
+    {
+        VoxelPlanetSettings settings = BuildLargeSettings();
+        var view = new VoxelLodView(new Vector3(settings.Radius, 0f, 0f), 32f, 200f);
+        var focusPosition = new Vector3(-settings.Radius, 0f, 0f);
+        var focuses = new List<VoxelLodFocus> { new(focusPosition, 32f) };
+        var selected = new List<VoxelChunkKey>();
+
+        VoxelLodSelection.Select(
+            settings, view, focuses, Vector3.Zero, Vector3.Zero, hasEdits: false, previous: null, selected);
+
+        float chunkSize = settings.ChunkSize;
+        bool focusHasLevel0 = false;
+        bool viewHasLevel0 = false;
+
+        var boxes = new List<(Vector3 Min, Vector3 Max)>(selected.Count);
+        foreach (VoxelChunkKey key in selected)
+        {
+            Vector3 min = key.Origin(settings);
+            boxes.Add((min, min + new Vector3(key.Size(settings))));
+
+            if (key.Level != 0)
+                continue;
+
+            Vector3 center = min + new Vector3(key.Size(settings) * 0.5f);
+            if (Vector3.Distance(center, focusPosition) <= chunkSize * 1.5f)
+                focusHasLevel0 = true;
+            if (Vector3.Distance(center, view.Position) <= view.DetailDistance * 1.25f)
+                viewHasLevel0 = true;
+        }
+
+        Check(focusHasLevel0, "LOD selection gives an extra focus a level-0 ring");
+        Check(viewHasLevel0, "LOD selection keeps the main viewpoint detail with a focus");
+
+        int overlaps = 0;
+        for (int i = 0; i < boxes.Count; i++)
+        for (int j = i + 1; j < boxes.Count; j++)
+            if (BoxesOverlap(boxes[i], boxes[j]))
+                overlaps++;
+
+        Check(overlaps == 0, $"focused LOD leaves stay disjoint (overlaps={overlaps})");
+        Check(selected.Count < 2500, $"focused LOD selection stays bounded ({selected.Count} chunks)");
+    }
+
+    private static bool BoxesOverlap((Vector3 Min, Vector3 Max) a, (Vector3 Min, Vector3 Max) b) =>
+        a.Min.X < b.Max.X && a.Max.X > b.Min.X &&
+        a.Min.Y < b.Max.Y && a.Max.Y > b.Min.Y &&
+        a.Min.Z < b.Max.Z && a.Max.Z > b.Min.Z;
 
     private static void CheckSkirtAddsGeometry()
     {

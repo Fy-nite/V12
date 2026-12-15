@@ -883,7 +883,6 @@ public partial class Main : Node3D
         AddKey("run", Key.Shift);
         AddKey("lean_left", Key.Q);
         AddKey("lean_right", Key.E);
-        AddKey("interact", Key.R);
         AddKey("escape", Key.Escape);
         AddKey("fly_toggle", Key.Backslash);
         AddKey("fly_up", Key.Pageup);

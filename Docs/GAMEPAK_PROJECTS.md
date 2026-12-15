@@ -250,10 +250,15 @@ A metapackage is available when the project wants everything:
 ```
 
 `Finite.V12.All` is dependency-only (no assembly) and covers `Finite.V12`,
-`.Basic`, `.Physics`, `.Gravity`, `.Rendering`, `.Audio`, `.Audio.OwnAudio`,
-`.Paper`, `.Editor`, `.Pak`, `.Skeletal` and `.Voxel`. `Finite.V12.Bindings` stays
-separate because it brings Roslyn; `Finite.V12.Pak` depends on it, so hosts
-that load Contract component assemblies get it transitively.
+`.Basic`, `.Physics`, `.Gravity`, `.Atmosphere`, `.Vehicle`, `.Rendering`,
+`.Audio`, `.Audio.OwnAudio`, `.Voice`, `.Paper`, `.Runtime`, `.Editor`, `.Pak`,
+`.Skeletal`, `.Voxel`, `.Voxel.Physics` and `.Bindings` — i.e. every runtime
+module, including the Contract script bindings. (`Finite.V12.Pak` also
+depends on `Finite.V12.Bindings`, so `All` consumers were pulling its Roslyn
+dependency in transitively already; the direct reference in `V12.All.csproj`
+makes the metapackage's "everything" promise explicit. Adding a module to
+`V12.All.csproj` is also what adds it to the `V12.Facades.coi` Contract
+facade package — see `CONTRACT_BINDINGS_PACKAGE.md`.)
 
 A renderer library:
 

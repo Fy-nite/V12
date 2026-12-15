@@ -49,7 +49,11 @@ public static class VehicleBuilder
 
         var size = preset.ChassisSize;
         float halfHeight = size.Y * 0.5f;
-        float mountY = -halfHeight + 0.03f;
+
+        // Mounts set the ride height and, because the backend puts inertia at
+        // the collider centre, the centre of mass. Default: the bottom of the
+        // chassis box, which keeps a tall road car; a preset can raise them.
+        float mountY = preset.MountY ?? (-halfHeight + 0.03f);
         float staticSag = preset.Mass * 9.81f / MathF.Max(1f, 4f * preset.SpringRate);
         float rideHeight = preset.WheelRadius + preset.SuspensionLength - staticSag - mountY;
 

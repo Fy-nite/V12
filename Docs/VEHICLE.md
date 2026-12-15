@@ -59,6 +59,17 @@ custom or remote input source.
 `RebuildWheels()` after adding or removing a wheel at runtime, or after changing
 a wheel's authored data (tire preset, spring rate, mount) from code.
 
+### Voxel planets
+
+A car is an engine `ILodFocusAnchor`, so on a `VoxelPlanetComponent` it keeps a
+tight level-0 ring around itself even when the camera is not riding it (a
+spectator view, a free camera, another player's screen). Terrain and static
+colliders under the car follow it without any game code.
+`LodFocusRadius` overrides the radius in metres; zero uses the planet's
+`AnchorDetailDistance` default (two chunk sizes). The full guide, including
+anchors for non-vehicle elements, is in
+[`LOD_FOCUS_ANCHORS.md`](LOD_FOCUS_ANCHORS.md).
+
 ## Pieces
 
 | Type | Role |
@@ -70,6 +81,7 @@ a wheel's authored data (tire preset, spring rate, mount) from code.
 | `IVehicleInputSource` | Produces `VehicleIntent`; desktop/pad, null or remote. |
 | `IVehicleDrivetrain` | Engine and gearbox; `AutomaticDrivetrain` ships with presets. |
 | `SeatComponent` | `V12.Basic` seat that anchors a `PlayerRigComponent` to a carrier. |
+| `VehicleSeatController` | Player-side entry: nearest or aimed-at seat, key and/or named action, enter and leave. |
 
 ## Presets
 
@@ -85,6 +97,13 @@ Transmissions (`TransmissionPresets`): `street5`, `race6`, `buggy4`,
 Vehicle builders (`VehiclePreset`): `Sedan`, `Sport`, `Drift`, `Buggy`, `Kart`,
 `Van`. Each one sets chassis dimensions, mass, wheelbase, track, spring rates,
 tire, engine, drive layout, steering and paint.
+
+`MountY` is the centre-of-gravity knob. It defaults to the bottom of the chassis
+box, which suits a body that sits high on its springs; raising it moves the mass
+down toward the road and raises the cornering level that tips the car over. The
+`Sedan` ships with `MountY = -0.30` and a `1.68` m track, which tips at 0.86 g:
+the tyres let go before the car goes over. Ride height, wheel hubs, spawn height
+and the seat all follow from the mounts, so nothing else needs retuning.
 
 The effective grip is:
 
@@ -140,13 +159,33 @@ car ignores throttle when `RequiresDriver` is true and can hold the brake with
 
 ### Entering a seat from gameplay
 
-`VehicleSeatController` is the reusable key handler: put it on the player element
-(or on the rig element) and it enters the nearest unoccupied seat within `Reach`
-on the seat key (default `F`, pad `Y`) and leaves on the same key.
+`VehicleSeatController` is the reusable entry handler: put it on the player
+element (or on the rig element) and it enters the nearest unoccupied seat within
+`Reach` on the seat key (default `F`, pad `Y`) and leaves on the same key.
 
 ```csharp
 player.AddComponent(new VehicleSeatController());
 ```
+
+Two authoring options change *which* seat a press picks:
+
+| Property | Default | Meaning |
+|---|---|---|
+| `SeatKey` | `F` | Keyboard key that toggles the seat |
+| `ActionName` | `""` (off) | Logical action bound next to the key, so the host or the game's action system drives it by name (for example `"interact"`) |
+| `RequireAim` | `False` | Only enter a seat on the carrier the player is aiming at; `TryGetNearestSeat` then ignores seats behind the player. Leaving never needs aim |
+| `AimRange` | `20` | Length of the aim ray, metres, when `RequireAim` is on |
+
+"Look at the car, press use" comes from binding both a key and a name:
+
+```xml
+<Component type="VehicleSeatController" SeatKey="E" ActionName="interact" RequireAim="True" />
+```
+
+The aim ray is `ToolAim.PlayerAim` (the tracked hand in XR, the camera on
+desktop), the same pose the grabber, lasers and button system use, and it ignores
+the player's own body. Because the game owns the action name, one binding change
+in the game's input setup retargets every seat in every scene.
 
 `Current`, `CurrentVehicle`, `IsSeated`, `SeatEntered` and `SeatExited` feed a HUD
 or a game rule. `TryEnter`, `TryEnterNearest`, `ExitCurrent` and

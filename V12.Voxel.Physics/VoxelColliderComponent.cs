@@ -12,13 +12,14 @@ namespace V12.Voxel.Physics;
 
 /// <summary>
 /// Gives the near terrain of a <see cref="VoxelPlanetComponent"/> static physics
-/// bodies, so a character controller can stand on it.
+/// bodies, so a character controller or a vehicle can stand on it.
 ///
-/// Only level-0 chunks inside <see cref="CollisionRadius"/> get a body. That is
-/// the same neighbourhood LOD keeps at full detail, so collision costs a few
-/// dozen static meshes instead of one per chunk on the planet. A brush remesh
-/// destroys and rebuilds exactly the bodies it touched, because the backend has
-/// no in-place mesh-shape swap.
+/// Only level-0 chunks inside <see cref="CollisionRadius"/> of the viewpoint or
+/// of a planet focus anchor get a body. That is the same neighbourhood LOD keeps
+/// at full detail, so collision costs a few dozen static meshes instead of one
+/// per chunk on the planet. Anchors are how a car keeps colliders under itself
+/// when the camera is elsewhere. A brush remesh destroys and rebuilds exactly the
+/// bodies it touched, because the backend has no in-place mesh-shape swap.
 ///
 /// Attach it to the same element as the planet. It resolves the backend through
 /// <c>GameRoot.PhysicsBackend</c>, so this package needs no reference to
@@ -39,6 +40,14 @@ public sealed class VoxelColliderComponent : ComponentBase
     private readonly List<VoxelChunkKey> _pending = new();
     private readonly List<VoxelChunkKey> _remove = new();
     private readonly HashSet<VoxelChunkKey> _queued = new();
+
+    // Collision follows the main viewpoint plus the planet's focus anchors
+    // (vehicles), so a car keeps a collidable patch under it even when the
+    // camera is elsewhere.
+    private readonly List<VoxelLodFocus> _anchorScratch = new();
+    private readonly List<CollisionFocus> _focuses = new();
+
+    private readonly record struct CollisionFocus(Vector3 Position, float Radius);
 
     private bool _warnedBackend;
     private bool _warnedScale;
@@ -94,6 +103,7 @@ public sealed class VoxelColliderComponent : ComponentBase
         inspector.Separator();
         inspector.ReadOnly("Bodies", BodyCount);
         inspector.ReadOnly("Pending", PendingBodyCount);
+        inspector.ReadOnly("Focus Points", _focuses.Count);
     }
 
     public override IWorldElement BuildUI() => new Element();
@@ -121,11 +131,45 @@ public sealed class VoxelColliderComponent : ComponentBase
             return;
         }
 
-        Vector3 focus = AutoFocus ? _planet.Viewpoint : Focus;
-        QueueNearChunks(focus);
+        BuildFocuses();
+        QueueNearChunks();
         DestroyQueued();
-        RebuildQueued(focus);
+        RebuildQueued();
         SyncPoses();
+    }
+
+    /// <summary>
+    /// Builds the planet-local collision focuses for this tick: the main
+    /// viewpoint plus every focus anchor. A focus's radius is the collider's
+    /// <see cref="CollisionRadius"/> clamped to that point's level-0 ring, kept
+    /// one chunk inside the ring so a body never sits on a skirt.
+    /// </summary>
+    private void BuildFocuses()
+    {
+        _focuses.Clear();
+        if (_planet == null)
+            return;
+
+        float chunkSize = MathF.Max(0.001f, _planet.Terrain?.Settings.ChunkSize ?? _planet.ChunkCells * _planet.VoxelSize);
+
+        if (!AutoFocus || _planet.HasViewpoint)
+        {
+            Vector3 main = AutoFocus ? _planet.Viewpoint : Focus;
+            _focuses.Add(new CollisionFocus(main, RangeFor(_planet.DetailDistance, chunkSize)));
+        }
+
+        _anchorScratch.Clear();
+        _planet.GetFocusAnchors(_anchorScratch);
+        foreach (VoxelLodFocus anchor in _anchorScratch)
+            _focuses.Add(new CollisionFocus(anchor.Position, RangeFor(anchor.DetailDistance, chunkSize)));
+    }
+
+    private float RangeFor(float detailDistance, float chunkSize)
+    {
+        // Keep at least the chunk containing the focus: a one-chunk detail ring
+        // would otherwise clamp to zero and leave a car with no ground body.
+        float radius = MathF.Max(chunkSize, detailDistance - chunkSize);
+        return MathF.Min(CollisionRadius, radius);
     }
 
     private void ResolvePlanet()
@@ -196,32 +240,37 @@ public sealed class VoxelColliderComponent : ComponentBase
 
     // ── Body scheduling ─────────────────────────────────────────────────────
 
-    private void QueueNearChunks(Vector3 focus)
+    private void QueueNearChunks()
     {
-        if (_planet?.Terrain is not { } terrain)
+        if (_planet?.Terrain is not { } terrain || _focuses.Count == 0)
             return;
-
-        // A chunk at the edge of the finest ring may carry a skirt, and a skirt
-        // is collision geometry the player should never stand on. Keeping the
-        // collidable set one chunk inside the ring guarantees a skirt-free mesh.
-        float chunkSize = _planet.ChunkCells * _planet.VoxelSize;
-        float radius = MathF.Min(CollisionRadius, _planet.DetailDistance - chunkSize);
-        if (radius <= 0f)
-            return;
-
-        float removeRange = radius * RemoveHysteresis;
 
         foreach (VoxelChunkKey key in _tracked)
         {
-            float distance = DistanceToChunk(key, focus, terrain);
+            bool inRange = false;
+            bool keepRange = false;
 
-            if (distance <= radius && !_bodies.ContainsKey(key) &&
+            foreach (CollisionFocus focus in _focuses)
+            {
+                float distance = DistanceToChunk(key, focus.Position, terrain);
+
+                if (distance <= focus.Radius)
+                    inRange = true;
+
+                if (distance <= focus.Radius * RemoveHysteresis)
+                    keepRange = true;
+
+                if (inRange && keepRange)
+                    break;
+            }
+
+            if (inRange && !_bodies.ContainsKey(key) &&
                 _planet.TryGetChunk(key, out VoxelChunkMesh chunk) &&
                 chunk.Data.TriangleCount > 0)
             {
                 Queue(key);
             }
-            else if (distance > removeRange && _bodies.ContainsKey(key))
+            else if (!keepRange && _bodies.ContainsKey(key))
             {
                 _remove.Add(key);
             }
@@ -242,17 +291,16 @@ public sealed class VoxelColliderComponent : ComponentBase
         _remove.Clear();
     }
 
-    private void RebuildQueued(Vector3 focus)
+    private void RebuildQueued()
     {
         if (_pending.Count == 0)
             return;
 
         int budget = Math.Max(1, BodiesPerTick);
 
-        // Nearest first: the chunk under the player is the one that has to be
-        // there before they land. The list is small enough to sort.
-        _pending.Sort((a, b) =>
-            DistanceToChunk(a, focus).CompareTo(DistanceToChunk(b, focus)));
+        // Nearest first: the chunk under the player or a vehicle is the one that
+        // has to exist before something lands. The list is small enough to sort.
+        _pending.Sort((a, b) => FocusDistance(a).CompareTo(FocusDistance(b)));
 
         for (int i = 0; i < _pending.Count && budget > 0;)
         {
@@ -263,15 +311,45 @@ public sealed class VoxelColliderComponent : ComponentBase
             if (!_tracked.Contains(key) || !_planet!.TryGetChunk(key, out _))
                 continue;
 
-            float chunkSize = _planet.ChunkCells * _planet.VoxelSize;
-            float radius = MathF.Min(CollisionRadius, _planet.DetailDistance - chunkSize);
-            if (DistanceToChunk(key, focus) > radius)
+            if (!InFocusRange(key))
                 continue;
 
             DestroyBody(key);
             if (CreateBody(key))
                 budget--;
         }
+    }
+
+    /// <summary>Distance from a chunk centre to the closest collision focus.</summary>
+    private float FocusDistance(VoxelChunkKey key)
+    {
+        if (_planet?.Terrain is not { } terrain)
+            return float.MaxValue;
+
+        float best = float.MaxValue;
+        foreach (CollisionFocus focus in _focuses)
+        {
+            float distance = DistanceToChunk(key, focus.Position, terrain);
+            if (distance < best)
+                best = distance;
+        }
+
+        return best;
+    }
+
+    /// <summary>True when any focus still wants a body for this chunk.</summary>
+    private bool InFocusRange(VoxelChunkKey key)
+    {
+        if (_planet?.Terrain is not { } terrain)
+            return false;
+
+        foreach (CollisionFocus focus in _focuses)
+        {
+            if (DistanceToChunk(key, focus.Position, terrain) <= focus.Radius)
+                return true;
+        }
+
+        return false;
     }
 
     private bool CreateBody(VoxelChunkKey key)
@@ -395,10 +473,9 @@ public sealed class VoxelColliderComponent : ComponentBase
         _pending.Clear();
         _remove.Clear();
         _queued.Clear();
+        _focuses.Clear();
+        _anchorScratch.Clear();
     }
-
-    private float DistanceToChunk(VoxelChunkKey key, Vector3 point) =>
-        _planet?.Terrain is { } terrain ? DistanceToChunk(key, point, terrain) : float.MaxValue;
 
     private static float DistanceToChunk(VoxelChunkKey key, Vector3 point, VoxelTerrain terrain)
     {

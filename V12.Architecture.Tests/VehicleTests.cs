@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Numerics;
+using V12.Basic.Building;
 using V12.Basic.Components;
 using V12.Basic.Player;
 using V12.Basic.Scene;
@@ -264,6 +265,60 @@ public sealed class VehicleTests
     }
 
     [Fact]
+    public void SeatController_RequireAim_OnlyEntersTheCarUnderTheCrosshair()
+    {
+        var root = new GameRoot();
+        // The aim gate raycasts, so the test needs the physics backend the
+        // basic registry owns (the seat-only test does not).
+        V12.Basic.BasicRegistry.RegisterAll(root);
+        var world = root.CreateWorld("AimSeatWorld");
+        root.Initialize();
+        root.SelectWorld(world);
+
+        // The player stands at the origin facing -Z. No camera, so the aim ray
+        // falls back to the element's own transform, which keeps the test free
+        // of a renderer.
+        var player = new Element("Player");
+        // Eye height: the chassis rides on its suspension at about y=1.2, so a
+        // ray from ground level would pass under the car.
+        player.LocalTransform = new TRS(new Vector3(0f, 1.2f, 0f), Quaternion.Identity, Vector3.One);
+        world.AddElement(player);
+
+        var rig = new PlayerRigComponent { Walk = true };
+        player.AddComponent(rig);
+
+        var controller = new VehicleSeatController { Reach = 8f, RequireAim = true };
+        player.AddComponent(controller);
+
+        // Bodies are created by the physics tick, so pump a few frames before
+        // the aim ray can hit anything.
+        void Pump()
+        {
+            for (int i = 0; i < 3; i++)
+                root.Update(1f / 60f);
+        }
+
+        // A car behind the player is in reach but not under the crosshair.
+        var behind = world.SpawnVehicle(VehiclePreset.Sedan, new Vector3(0f, 0f, 6f));
+        Pump();
+        Assert.False(controller.TryGetNearestSeat(out _));
+        Assert.False(controller.TryEnterNearest());
+        Assert.False(behind.Seat.IsOccupied);
+
+        // A car in front enters on the same press.
+        var front = world.SpawnVehicle(VehiclePreset.Sedan, new Vector3(0f, 0f, -6f));
+        Pump();
+        Assert.True(controller.TryEnterNearest());
+        Assert.Same(front.Seat, controller.Current);
+        Assert.True(front.Seat.IsOccupied);
+        Assert.False(behind.Seat.IsOccupied);
+
+        // Leaving never needs aim.
+        Assert.True(controller.ExitCurrent());
+        Assert.False(front.Seat.IsOccupied);
+    }
+
+    [Fact]
     public void BuilderCreatesFourWheelsAndADriverSeat()
     {
         var root = new GameRoot();
@@ -285,6 +340,25 @@ public sealed class VehicleTests
         Assert.Equal(0.5f, car.Wheels[2].Wheel.DriveShare);
     }
 
+    /// <summary>
+    /// A car is a terrain LOD focus out of the box: the voxel planet refines
+    /// level-0 chunks and colliders under it even when the camera is elsewhere.
+    /// </summary>
+    [Fact]
+    public void Vehicle_IsALodFocusAnchorOnItsChassis()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("FocusWorld");
+        var car = world.SpawnVehicle(VehiclePreset.Sedan, Vector3.Zero);
+
+        Assert.IsAssignableFrom<ILodFocusAnchor>(car.Vehicle);
+
+        var anchor = (ILodFocusAnchor)car.Vehicle;
+        Assert.True(anchor.IsLodFocusActive);
+        Assert.Equal(0f, anchor.LodFocusRadius);
+        Assert.Equal(car.Chassis.WorldTransform.Translation, anchor.LodFocusPosition);
+    }
+
     [Fact]
     public void SimulationAuthority_UsesTheSessionAssignment()
     {
@@ -303,6 +377,114 @@ public sealed class VehicleTests
 
         Assert.False(V12.Basic.Grabbing.SimulationAuthority.NeedsClaim(root, element));
         Assert.True(V12.Basic.Grabbing.SimulationAuthority.IsLocalSimulator(root, element));
+    }
+
+
+    /// <summary>
+    /// A road car has to slide before it trips. The sedan used to put its centre
+    /// of mass 1.2 m up on a 1.56 m track and rolled onto its roof at any speed
+    /// above walking pace; this pins the geometry that fixes it and drives the
+    /// corner so a future preset edit cannot quietly bring the flips back.
+    /// </summary>
+    [Theory]
+    [InlineData(30f)]
+    [InlineData(50f)]
+    [InlineData(80f)]
+    public void Sedan_FullLockAndFlicks_DoNotRollItOver(float kph)
+    {
+        var root = new GameRoot();
+        V12.Basic.BasicRegistry.RegisterAll(root);
+        VehicleRegistration.RegisterAll(root);
+
+        var world = root.CreateWorld($"Roll{kph}");
+        var ground = new Element("Ground");
+        ground.LocalTransform = new TRS(new Vector3(0f, -0.5f, 0f), Quaternion.Identity, Vector3.One);
+        ground.AddCollider(MeshShape.Box, 400f, 1f, 400f);
+        ground.AddPhysics(PhysicsBodyType.Static);
+        world.AddElement(ground);
+
+        var car = world.SpawnVehicle(VehiclePreset.Sedan, Vector3.Zero);
+        root.Initialize();
+        world.TickingEnabled = true;
+        root.SelectWorld(world);
+
+        for (int i = 0; i < 90; i++)
+            root.FixedUpdate(1f / 60f);
+
+        car.Vehicle.RequiresDriver = false;
+        var remote = new RemoteVehicleInputSource();
+        car.Vehicle.SetInputSource(remote);
+
+        float target = kph / 3.6f;
+        for (int i = 0; i < 900 && car.Vehicle.ForwardSpeed < target; i++)
+        {
+            remote.Write(new VehicleIntent { Throttle = 1f });
+            root.FixedUpdate(1f / 60f);
+        }
+
+        Assert.True(car.Vehicle.ForwardSpeed > target * 0.95f,
+            $"the car never reached {kph:F0} km/h: {car.Vehicle.ForwardSpeed * 3.6f:F1}");
+
+        // Hold full lock through the corner.
+        float maxRoll = 0f;
+        for (int i = 0; i < 240; i++)
+        {
+            remote.Write(new VehicleIntent { Throttle = 0.4f, Steer = 1f });
+            root.FixedUpdate(1f / 60f);
+            maxRoll = MathF.Max(maxRoll, RollDegrees(car));
+        }
+
+        Assert.True(maxRoll < 25f,
+            $"full lock at {kph:F0} km/h leaned {maxRoll:F1} degrees");
+
+        // Then yank it side to side, which is what tips a softly sprung car.
+        for (int i = 0; i < 120; i++)
+        {
+            float steer = (i / 9) % 2 == 0 ? 1f : -1f;
+            remote.Write(new VehicleIntent { Throttle = 0.5f, Steer = steer });
+            root.FixedUpdate(1f / 60f);
+            maxRoll = MathF.Max(maxRoll, RollDegrees(car));
+        }
+
+        Assert.True(maxRoll < 25f,
+            $"flicking the wheel at {kph:F0} km/h leaned {maxRoll:F1} degrees");
+    }
+
+    private static float RollDegrees(VehicleInstance car)
+    {
+        var up = Vector3.Transform(Vector3.UnitY, car.Vehicle.Body!.Rotation);
+        return MathF.Acos(Math.Clamp(up.Y, -1f, 1f)) * 180f / MathF.PI;
+    }
+
+    [Fact]
+    public void SedanPreset_KeepsTheCentreOfMassLowEnoughToSlipBeforeItTips()
+    {
+        var preset = VehiclePreset.Sedan;
+
+        Assert.Equal(1.68f, preset.Track, 2);
+        Assert.Equal(-0.30f, preset.MountY!.Value, 2);
+        Assert.Equal(16_000f, preset.AntiRollStiffness, 0);
+
+        // Centre of mass sits at the collider centre; ground clearance below it
+        // is the wheel radius plus the sagged suspension. The ratio of half
+        // track to that height is the cornering level that tips a car over.
+        float sag = preset.Mass * 9.81f / (4f * preset.SpringRate);
+        float comHeight = -(preset.MountY!.Value - preset.SuspensionLength - preset.WheelRadius + sag);
+        float tipAcceleration = preset.Track * 0.5f / comHeight;
+
+        Assert.True(tipAcceleration > 0.8f,
+            $"the sedan tips over at {tipAcceleration:F2} g, before the tyres let go");
+
+        // Spawning still puts the wheels on the ground rather than in it.
+        var root = new GameRoot();
+        var world = root.CreateWorld("RideHeightWorld");
+        var car = world.SpawnVehicle(preset, Vector3.Zero);
+        float tyreBottom = car.Chassis.WorldTransform.Translation.Y
+            + car.Wheels[0].Wheel.Mount.Y
+            - car.Wheels[0].Wheel.SuspensionLength
+            + sag
+            - car.Wheels[0].Wheel.Radius;
+        Assert.Equal(0f, tyreBottom, 2);
     }
 
     [Fact]

@@ -36,7 +36,7 @@ public readonly record struct VehicleWheelRef(IWorldElement Element, WheelCompon
 /// the ground or from a wheel override.
 /// </summary>
 [ComponentEntry("PHYSICS", "Vehicle", SortOrder = 9, Icon = "car")]
-public sealed class VehicleComponent : ComponentBase
+public sealed class VehicleComponent : ComponentBase, ILodFocusAnchor
 {
     public override string Name => "Vehicle";
     public override string Description => "Raycast wheels, suspension, drivetrain and driver seat";
@@ -89,6 +89,13 @@ public sealed class VehicleComponent : ComponentBase
 
     public bool DesktopInput { get; set; } = true;
     public bool NullInput { get; set; }
+
+    /// <summary>
+    /// Terrain radius the voxel planet keeps at full detail around this vehicle,
+    /// in metres. Zero uses the planet's anchor default (two chunk sizes). Only
+    /// a voxel planet reads it; other worlds ignore the anchor.
+    /// </summary>
+    public float LodFocusRadius { get; set; }
 
     // ── Runtime ─────────────────────────────────────────────────────────────
 
@@ -166,6 +173,18 @@ public sealed class VehicleComponent : ComponentBase
 
     [BsonIgnore]
     public IPhysicsBody? Body => Owner?.GetComponent<PhysicsBodyComponent>()?.Body;
+
+    /// <summary>
+    /// Voxel LOD anchor: a car keeps level-0 chunks and colliders under itself
+    /// even when the camera is flying elsewhere. See <see cref="ILodFocusAnchor"/>.
+    /// </summary>
+    [BsonIgnore]
+    public bool IsLodFocusActive => Owner is { Active: true };
+
+    /// <summary>Chassis body position, or the element pose before the body spawns.</summary>
+    [BsonIgnore]
+    public Vector3 LodFocusPosition => Body?.Position
+        ?? (Owner is { } owner ? owner.WorldTransform.Translation : Vector3.Zero);
 
     // Replica presentation values, published by the simulating peer and applied
     // by VehicleVisualComponent on every other peer. Absolute values, so a lost

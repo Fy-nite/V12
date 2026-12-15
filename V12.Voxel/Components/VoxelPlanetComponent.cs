@@ -82,7 +82,11 @@ public sealed class VoxelPlanetComponent : ComponentBase
     private IWorldElement? _viewAnchor;
     private float _cameraRescan;
     private float _selectionTimer;
-    private bool _firstFill = true;
+    private float _anchorScanTimer;
+    private readonly List<FocusAnchor> _anchors = new();
+    private readonly List<VoxelLodFocus> _focusScratch = new();
+
+    private readonly record struct FocusAnchor(IWorldElement Element, ILodFocusAnchor Anchor);
 
     private Vector3 _lastBrushLocal;
     private int _remeshBatches;
@@ -175,6 +179,36 @@ public sealed class VoxelPlanetComponent : ComponentBase
 
     /// <summary>Planet-local viewpoint used when <see cref="AutoViewpoint"/> is off.</summary>
     public Vector3 Focus { get; set; }
+
+    /// <summary>
+    /// Keep full detail around every <see cref="ILodFocusAnchor"/> in the same
+    /// world, not just the main viewpoint. Vehicles implement the anchor, so a
+    /// car keeps level-0 chunks under it even when the camera is elsewhere.
+    /// </summary>
+    public bool AutoFocusAnchors { get; set; } = true;
+
+    /// <summary>
+    /// Level-0 radius around an anchor that does not set its own
+    /// (<see cref="ILodFocusAnchor.LodFocusRadius"/>), in metres. Zero means two
+    /// chunk sizes, which is a tight, collidable ring around the element.
+    /// </summary>
+    public float AnchorDetailDistance { get; set; }
+
+    /// <summary>Upper bound on focus anchors followed at once. Nearest to the viewpoint wins.</summary>
+    public int MaxFocusAnchors { get; set; } = 8;
+
+    /// <summary>Seconds between rescans for focus anchors in the world.</summary>
+    public float AnchorScanInterval { get; set; } = 0.25f;
+
+    /// <summary>
+    /// Scans for focus anchors on the next fixed step. Call it after spawning a
+    /// vehicle (or any anchored element) far from the viewer instead of waiting
+    /// for the scan interval.
+    /// </summary>
+    public void RefreshFocusAnchors() => _anchorScanTimer = 0f;
+
+    /// <summary>Live focus anchors being followed. Diagnostics only.</summary>
+    public int FocusAnchorCount => _anchors.Count;
 
     /// <summary>Hang skirts from chunk borders that meet a coarser LOD.</summary>
     public bool Skirts { get; set; } = true;
@@ -313,6 +347,8 @@ public sealed class VoxelPlanetComponent : ComponentBase
         _chunkVersion.Clear();
         _completed.Clear();
         _mesher = null;
+        _anchors.Clear();
+        _focusScratch.Clear();
 
         _sectors.Clear();
         _sectorElements.Clear();
@@ -363,6 +399,10 @@ public sealed class VoxelPlanetComponent : ComponentBase
         inspector.Int("Max Loaded Chunks", () => MaxLoadedChunks, v => MaxLoadedChunks = v);
         inspector.Int("Chunks Per Tick", () => ChunksPerTick, v => ChunksPerTick = v);
         inspector.Bool("Auto Viewpoint", () => AutoViewpoint, v => AutoViewpoint = v);
+        inspector.Bool("Auto Focus Anchors", () => AutoFocusAnchors, v => AutoFocusAnchors = v);
+        inspector.Float("Anchor Detail Distance", () => AnchorDetailDistance, v => AnchorDetailDistance = v);
+        inspector.Int("Max Focus Anchors", () => MaxFocusAnchors, v => MaxFocusAnchors = v);
+        inspector.Float("Anchor Scan Interval", () => AnchorScanInterval, v => AnchorScanInterval = v);
 
         inspector.Separator();
         inspector.Section("Rendering");
@@ -379,6 +419,7 @@ public sealed class VoxelPlanetComponent : ComponentBase
         inspector.ReadOnly("In Flight", ChunksInFlight);
         inspector.ReadOnly("Edited Voxels", EditedVoxelCount);
         inspector.ReadOnly("Pending Remesh", PendingRemeshCount);
+        inspector.ReadOnly("Focus Anchors", FocusAnchorCount);
         inspector.ReadOnly("Last Remesh (ms)", _lastRemeshMilliseconds);
         inspector.ReadOnly("Last Stream (ms)", _lastStreamMilliseconds);
         inspector.ReadOnly("Last Sector (ms)", _lastSectorMilliseconds);
@@ -398,6 +439,7 @@ public sealed class VoxelPlanetComponent : ComponentBase
         }
 
         UpdateViewpoint(deltaTime);
+        RefreshAnchors(deltaTime);
 
         _selectionTimer -= deltaTime;
         if (_selectionTimer <= 0f)
@@ -411,6 +453,108 @@ public sealed class VoxelPlanetComponent : ComponentBase
         StreamChunks();
         RebuildDirty();
         DispatchSectors();
+    }
+
+    /// <summary>
+    /// Rebuilds the focus-anchor list from the world. A vehicle anchors itself
+    /// through <see cref="ILodFocusAnchor"/>; the planet does not reference the
+    /// vehicle package, so this is the only coupling.
+    /// </summary>
+    private void RefreshAnchors(float deltaTime)
+    {
+        if (!AutoFocusAnchors)
+        {
+            if (_anchors.Count > 0)
+                _anchors.Clear();
+            return;
+        }
+
+        _anchorScanTimer -= deltaTime;
+        if (_anchorScanTimer > 0f)
+            return;
+
+        _anchorScanTimer = MathF.Max(0.05f, AnchorScanInterval);
+        _anchors.Clear();
+
+        if (Owner is null || _root?.GetWorldForElement(Owner) is not { } world)
+            return;
+
+        int limit = Math.Max(0, MaxFocusAnchors);
+        if (limit == 0)
+            return;
+
+        foreach (var root in world.Root)
+            Scan(root);
+
+        // Keep the anchors closest to the viewer when there are more than the
+        // cap, so a busy multiplayer scene degrades by distance, not by order.
+        if (_anchors.Count > limit)
+        {
+            _anchors.Sort((a, b) => AnchorDistance(a).CompareTo(AnchorDistance(b)));
+            _anchors.RemoveRange(limit, _anchors.Count - limit);
+        }
+
+        void Scan(IWorldElement element)
+        {
+            // The planet's own chunk elements are an inactive data forest; never
+            // walk into them.
+            if (!element.Active || ReferenceEquals(element, Owner))
+                return;
+
+            if (element.GetComponent<ILodFocusAnchor>() is { IsLodFocusActive: true } anchor)
+            {
+                _anchors.Add(new FocusAnchor(element, anchor));
+                return;
+            }
+
+            foreach (var child in element.Children)
+                Scan(child);
+        }
+
+        float AnchorDistance(FocusAnchor entry)
+        {
+            if (!entry.Anchor.IsLodFocusActive ||
+                !TryWorldToLocal(entry.Anchor.LodFocusPosition, out Vector3 local))
+            {
+                return float.MaxValue;
+            }
+
+            return Vector3.Distance(local, _viewpoint);
+        }
+    }
+
+    /// <summary>
+    /// Copies the active focus anchors in planet-local metres. The main
+    /// viewpoint is not included; callers already have it. VoxelColliderComponent
+    /// uses this to build static bodies around vehicles as well as the camera.
+    /// </summary>
+    public int GetFocusAnchors(List<VoxelLodFocus> into)
+    {
+        ArgumentNullException.ThrowIfNull(into);
+        into.Clear();
+
+        if (_anchors.Count == 0 || _terrain == null)
+            return 0;
+
+        float chunkSize = _terrain.Settings.ChunkSize;
+        float fallback = AnchorDetailDistance > 0f ? AnchorDetailDistance : chunkSize * 2f;
+
+        foreach (var entry in _anchors)
+        {
+            if (!entry.Element.Active || !entry.Anchor.IsLodFocusActive)
+                continue;
+
+            if (!TryWorldToLocal(entry.Anchor.LodFocusPosition, out Vector3 local))
+                continue;
+
+            float detail = entry.Anchor.LodFocusRadius > 0f
+                ? entry.Anchor.LodFocusRadius
+                : fallback;
+
+            into.Add(new VoxelLodFocus(local, MathF.Max(chunkSize, detail)));
+        }
+
+        return into.Count;
     }
 
     private void Build()
@@ -435,8 +579,9 @@ public sealed class VoxelPlanetComponent : ComponentBase
             UpdateViewpoint(force: true);
             RefreshSelection();
 
-            // Coarse-first fill: the whole planet appears at its coarsest level
-            // in the first frame, then the near rings refine over later ticks.
+            // Nearest-first fill: the chunk under the viewer streams before the
+            // far shell, so the ground (and its collider) exists immediately and
+            // the coarse silhouette fills in behind it.
             StreamChunks(initial: true);
 
             _built = true;
@@ -702,9 +847,12 @@ public sealed class VoxelPlanetComponent : ComponentBase
             LodHysteresis,
             MaxLoadedChunks);
 
+        GetFocusAnchors(_focusScratch);
+
         VoxelLodSelection.Select(
             _terrain.Settings,
             view,
+            _focusScratch,
             _terrain.EditMin,
             _terrain.EditMax,
             _terrain.HasEdits,
@@ -721,8 +869,6 @@ public sealed class VoxelPlanetComponent : ComponentBase
         _previousSelection.Clear();
         foreach (VoxelChunkKey key in _selected)
             _previousSelection.Add(key);
-
-        _firstFill = false;
     }
 
     private void EnqueueCreates()
@@ -735,11 +881,13 @@ public sealed class VoxelPlanetComponent : ComponentBase
             if (_meshes.ContainsKey(key) || _chunkInFlight.Contains(key) || !_createQueued.Add(key))
                 continue;
 
-            // Coarse levels first during the initial fill so the planet exists
-            // as one object immediately; after that, nearest-first.
-            float priority = _firstFill
-                ? -key.Level
-                : DistanceToChunk(key, _viewpoint);
+            // Nearest-first even for the initial fill. Coarse-first put the
+            // whole coarse shell ahead of the level-0 chunks under the viewer,
+            // so collision (and the ground the player is standing over) could
+            // arrive seconds late and the player fell through the planet. The
+            // small level term only breaks ties: at equal distance a coarser
+            // chunk covers more crust.
+            float priority = FocusDistance(key) - key.Level * 0.25f;
 
             _createQueue.Enqueue(key, priority);
         }
@@ -754,6 +902,24 @@ public sealed class VoxelPlanetComponent : ComponentBase
 
             _destroyQueue.Add(key);
         }
+    }
+
+    /// <summary>
+    /// Distance to the closest point that needs detail: the main viewpoint or
+    /// an active focus anchor. Vehicles queue at their own distance, so a car
+    /// away from the camera still streams before the far coarse shell.
+    /// </summary>
+    private float FocusDistance(VoxelChunkKey key)
+    {
+        float best = DistanceToChunk(key, _viewpoint);
+        foreach (VoxelLodFocus focus in _focusScratch)
+        {
+            float distance = DistanceToChunk(key, focus.Position);
+            if (distance < best)
+                best = distance;
+        }
+
+        return best;
     }
 
     private float DistanceToChunk(VoxelChunkKey key, Vector3 point)
@@ -801,7 +967,7 @@ public sealed class VoxelPlanetComponent : ComponentBase
             if (!TryDispatchCreate(key))
             {
                 _createQueued.Add(key);
-                _createQueue.Enqueue(key, DistanceToChunk(key, _viewpoint));
+                _createQueue.Enqueue(key, FocusDistance(key));
                 break;
             }
 
@@ -1094,7 +1260,7 @@ public sealed class VoxelPlanetComponent : ComponentBase
             return;
 
         if (_createQueued.Add(key))
-            _createQueue.Enqueue(key, DistanceToChunk(key, _viewpoint));
+            _createQueue.Enqueue(key, FocusDistance(key));
     }
 
     private void RequeueRemesh(VoxelChunkKey key)

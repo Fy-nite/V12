@@ -5,6 +5,116 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### Bindings move to the monorepo root; `ccl bindgen` facades for all of V12
+
+- `V12.Bindings` (and `V12.Bindings.Tests`) moved out of the `V12.Basic`
+  submodule (`V12.Basic/libs/`) to top-level `V12.Bindings/` at the monorepo
+  root, next to the other `V12.*` modules. Assembly, namespace and package id
+  (`Finite.V12.Bindings`) are unchanged; `$(V12BindingsProject)`, the solution,
+  `pack-purr`/`vcsdk sync`, and the standalone fallback paths in
+  `V12.Basic`/`V12.Pak` props were repointed. The old
+  `V12.Basic/libs/V12.Bindings` location is gone.
+- `Finite.V12.All` now references `V12.Bindings` directly, so the metapackage
+  really is one reference for everything. `Finite.V12.Pak` already depended on
+  `Finite.V12.Bindings`, so `All` consumers were pulling Roslyn in transitively
+  either way; the direct reference just makes the promise explicit.
+- `ccl bindgen` can now generate facades for real V12 library outputs:
+  dependency probing (`--probe`, target dirs, each target's `.deps.json`
+  closure into the NuGet cache) fixes the `Origami`/`Serilog` load failures,
+  compiler-generated member names (`<Clone>$`) no longer emit unparseable
+  source, compiled facade modules keep their method signatures, and
+  type-rooted chains like `GameRoot.SelectedWorld.AddElement(...)` resolve.
+  `tools/pack-v12-contract-bindings.ps1 -Facades` drives all of this over the
+  whole `Finite.V12.All` assembly set (derived from `V12.All.csproj`, so new
+  modules flow in automatically) and packs `V12.Facades.coi` next to
+  `V12.Bindings.coi`. Installing both makes the `import V12.Core;` /
+  `new Element(...)` script style compile — see
+  `Docs/CONTRACT_BINDINGS_PACKAGE.md` §2. Contract-side details are in the
+  Contract submodule changelog.
+
+### The sedan stops rolling over
+
+- `VehiclePreset.MountY` lets a preset raise the suspension mounts above the
+  floor of the chassis box. Because the backend puts a body's inertia at the
+  collider centre, that height is the centre-of-gravity knob: ride height, wheel
+  hubs, spawn height and the driver seat are all derived from it, so the car
+  stays geometrically consistent.
+- `Sedan` now uses mounts at `-0.30` instead of `-0.57`, a `1.68` m track
+  instead of `1.56`, `AntiRollStiffness` `16000` instead of `9000`, and
+  `DamperRate` `5800` instead of `4200`. Mass, springs, steering, drivetrain and
+  tyres are unchanged, so weight and turn-in feel identical.
+- Measured in `Sedan_FullLockAndFlicks_DoNotRollItOver`: the old preset rolled
+  onto its roof from 30 km/h upward on full lock, and on every steering flick.
+  The new one leans 3-4 degrees and stays on its wheels at 30, 50 and 80 km/h,
+  including side-to-side flicks. The centre-of-mass ratio that tips a car is now
+  0.86 g (was 0.65 g), so the tyres slip before the car trips.
+- `V12-Packs/AcmeVehicles/prefabs/acme.sedan.xml` re-baked with the new geometry.
+
+### Seat entry: aim at the car, and one game-wide action name
+
+- `VehicleSeatController` (in `V12.Vehicle`) gains `RequireAim` and `AimRange`.
+  With `RequireAim="True"` a press only enters a seat on the carrier the player
+  is aiming at, using `ToolAim.PlayerAim` (hand in XR, camera on desktop), so a
+  bench behind the player no longer wins over the car under the crosshair.
+  Leaving a seat never needs aim, because the aim ray starts inside the chassis.
+- New `ActionName` property binds a logical input action next to `SeatKey`, so a
+  host or the game's own action system drives seat entry by name (for example
+  `"interact"`) instead of a private key. Both sources feed one `InputActionMap`
+  action, so changing the game binding retargets every seat in every scene.
+- `TryGetNearestSeat` honours the aim gate too, so a prompt or HUD shows the same
+  seat a press would take.
+- `Docs/worldml.xsd` regenerated: `VehicleSeatController` was missing from the
+  schema, and the new attributes are authorable in WorldML.
+
+### Voxel streaming: nearest-first fill stops the player falling through the planet
+
+- `VoxelPlanetComponent`'s initial fill used to enqueue every coarse LOD chunk
+  before any level-0 chunk (priority `-Level`). On the shipped 500 m sample that
+  put 400+ coarse chunks ahead of the ground under the player, so the character
+  reached the surface before its level-0 collider existed and fell through the
+  planet. A low host frame rate widened the window, because chunk dispatch only
+  happens on fixed ticks.
+- The create queue is now ordered by distance to the viewpoint for the initial
+  fill too (coarse chunks keep only a small tie-break), so the chunk under the
+  viewer is meshed and collidable first and the coarse silhouette fills in
+  behind it. The `_firstFill` flag is gone.
+- `VoxelCollisionTests.Player_Lands_WhenTheHostDropsFrames` reproduces the bug
+  end to end: it pumps the sample-scale planet with 0.5 s and 1 s host frames
+  (`GameRoot.Update`) and asserts the character lands, stays above the surface and
+  is grounded. Before the fix the 0.5 s run already left the character at
+  y=443.9, and a 60 Hz control ended at y=-221.
+
+### Vehicles keep their own level-0 terrain (focus anchors)
+
+- New engine contract `ILodFocusAnchor` in
+  `V12.Core.Core.Interfaces`. A voxel planet unions every active anchor in its
+  world into LOD selection as an extra detail point, streams their chunks at
+  their own distance, and `VoxelColliderComponent` builds static bodies around
+  them. The contract lives in the engine, so `V12.Voxel` still has no gameplay
+  reference and `V12.Vehicle` has no voxel reference.
+- `VehicleComponent` implements the anchor, so every car keeps a tight level-0
+  ring and colliders under itself even when the camera is a spectator, a
+  free-fly observer or another player. `LodFocusRadius` overrides the radius in
+  metres; zero uses the planet's `AnchorDetailDistance` default (two chunk
+  sizes). `AutoFocusAnchors`, `MaxFocusAnchors` and `AnchorScanInterval` bound
+  the scan.
+- New `VoxelFocusAnchorComponent` in `V12.Voxel`: attach it to any element (an AI
+  car, a rolling prop, a remote player) to get the same ring with no code. It is
+  the WorldML-authorable form of the engine contract.
+- `VoxelLodSelection.Select` gained an overload taking `VoxelLodFocus` points.
+  The traversal stays a single mutually exclusive octree, so a focus cannot stack
+  an L0 chunk on a coarse parent the main view already selected.
+- Covered by the new `V12.Voxel.Tests` checks (an extra focus gets a level-0
+  ring, the main view keeps its detail, leaves stay disjoint and bounded),
+  `VoxelCollisionTests.Planet_KeepsDetailAndColliders_UnderAFocusAnchor` (a body
+  over an anchor stands on a planet whose camera is 150 m away),
+  `VoxelCollisionTests.FocusAnchorComponent_IsAuthorableInWorldML` and
+  `VehicleTests.Vehicle_IsALodFocusAnchorOnItsChassis`.
+- Documented in `Docs/LOD_FOCUS_ANCHORS.md` (who needs an anchor, WorldML and
+  code examples, collision, tuning, multiplayer, debugging), with summaries in
+  `VOXEL.md`, `VEHICLE.md`, `V12.Voxel/README.md` and
+  `V12.Voxel.Physics/README.md`.
+
 ### Tooling: no machine-specific paths in scripts, presets or docs
 
 - Removed every hard-coded local path (drive-letter checkouts, a Desktop Godot

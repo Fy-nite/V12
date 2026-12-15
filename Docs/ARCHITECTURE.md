@@ -15,7 +15,7 @@ V12 is split into a small renderer-agnostic engine, optional extension packages,
 | `V12.Basic` | `V12.Basic` / `Finite.V12.Basic` | Gameplay components, systems, building helpers, player seats |
 | `V12.Vehicle` | `V12.Vehicle` / `Finite.V12.Vehicle` | Raycast-suspension vehicles: wheels, tire/surface presets, drivetrains, seats and builders |
 | `V12.Voice` | `V12.Voice` / `Finite.V12.Voice` | Voice pipeline: Opus framing, jitter buffer, packet-loss concealment, gate. No networking, no engine |
-| `V12.Basic/libs/V12.Bindings` | `Finite.V12.Bindings` | Contract script bindings for .NET components and hosts (Roslyn-based). Assembly and namespace stay `V12.Bindings` |
+| `V12.Bindings` | `Finite.V12.Bindings` | Contract script bindings for .NET components and hosts (Roslyn-based). Assembly and namespace stay `V12.Bindings`; also referenced by `Finite.V12.All` |
 | `V12.Paper` | `V12.Paper` / `Finite.V12.Paper` | Prowl Paper, Origami and Quill UI implementation (optional) |
 | `V12.Runtime` | `V12.Runtime` / `Finite.V12.Runtime` | Renderer-agnostic runtime: simulation tick, input, audio, Paper UI layout and UI/frame capture |
 | `V12.Editor` | `V12.Editor` / `Finite.V12.Editor` | Editor interaction: viewport service, gizmo, inspector (optional) |

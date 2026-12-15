@@ -698,6 +698,7 @@ seat is a child with `SeatComponent`.
 | `DriverSeatName` | string | `"DriverSeat"` | Child element with `SeatComponent` |
 | `DesktopInput` | bool | `True` | Keyboard and pad intent |
 | `NullInput` | bool | `False` | No intent |
+| `LodFocusRadius` | float | `0` | Voxel planet detail radius around the car, metres; `0` uses the planet default |
 
 The owner needs a dynamic `PhysicsBodyComponent`, a `ColliderComponent` and a
 `RigidBodyComponent` (mass). Keep the chassis at the world root.
@@ -708,6 +709,28 @@ The owner needs a dynamic `PhysicsBodyComponent`, a `ColliderComponent` and a
 when the local player occupies the driver seat and releases it on exit; the
 visual companion applies synced wheel pose on peers that follow the car. A car
 needs a stable `uid` to be delegatable; `VehicleBuilder` assigns one.
+
+### `VehicleSeatController`
+
+Player-side seat entry and exit. Put it on the player element that carries the
+`PlayerRigComponent` (or on the rig element).
+
+| Attribute | Type | Default | Notes |
+|---|---|---|---|
+| `Reach` | float | `4.6` | Metres to the nearest seat |
+| `SeatKey` | enum | `F` | Keyboard toggle |
+| `ActionName` | string | `""` | Logical action bound next to the key (for example `"interact"`); empty disables it |
+| `RequireAim` | bool | `False` | Only enter a seat on the carrier under the player's aim |
+| `AimRange` | float | `20` | Aim ray length, metres, when `RequireAim` is on |
+| `SeatButton` | enum | `Y` | Gamepad toggle |
+| `UseGamepad` | bool | `True` | Bind `SeatButton` |
+| `RequireVehicle` | bool | `False` | Only seats on a chassis with `VehicleComponent` |
+| `AutoExitOnDetach` | bool | `True` | Leave the seat when the component detaches |
+
+`Current`, `CurrentVehicle`, `IsSeated`, `SeatEntered` and `SeatExited` feed a HUD
+or a game rule. `TryEnter`, `TryEnterNearest`, `ExitCurrent` and
+`TryGetNearestSeat` work from code with no input. Leaving never requires aim, so
+the player can climb out while the crosshair is inside the chassis.
 
 ### `VehicleAuthorityComponent` and `VehicleVisualComponent`
 

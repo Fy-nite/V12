@@ -34,6 +34,7 @@ and authoring tools.
 | `CONTRACT_BINDINGS_PACKAGE.md` | Building, installing and verifying the V12 Contract bindings package (`.coi`), plus the facade gap |
 | `PLAYER_RIG.md` | Shared local player: one intent pipeline, exclusive input source and motion mode, remote/null sources |
 | `VEHICLE.md` | `V12.Vehicle`: raycast suspension, tires and surface grip, drivetrains, wheel presets, driver seats and the demo |
+| `LOD_FOCUS_ANCHORS.md` | Terrain detail around vehicles and other moving points: the `ILodFocusAnchor` contract, `VoxelFocusAnchorComponent`, collision, tuning, multiplayer |
 | `Audio.md` | `V12.Audio` contract, the OwnAudioSharp backend, buses, effects and the game adapter |
 | `MANAGED_AUDIO.md` | Managed C# DSP: procedural sources, reusable effect chains, bus chains, the mixer surface and writing effects |
 | `VOICE.md` | Networked voice chat: listener/speaker/microphone model, Opus pipeline, host relay, threads and limits |

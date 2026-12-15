@@ -79,10 +79,26 @@ interior chunk pays nothing.
 
 **Streaming.** `VoxelPlanetComponent` diffs the selected set against the loaded
 set and streams under a per-tick budget: destroys first, then creates nearest
-first (coarsest-first during the initial fill, so the planet appears whole
-before it refines). A new chunk is meshed before it enters the tree, so it never
-pops in empty. Unloaded chunks release their cached density grid, so the working
-set is bounded in memory as well as in draw calls.
+first. The initial fill uses the same order, so the ground under the viewpoint
+(and its level-0 collider) arrives before the far coarse shell. A new chunk is
+meshed before it enters the tree, so it never pops in empty. Unloaded chunks
+release their cached density grid, so the working set is bounded in memory as
+well as in draw calls.
+
+**Focus anchors.** One viewpoint is not always enough. `VehicleComponent`
+implements the engine `ILodFocusAnchor` contract, so every active vehicle in the
+planet's world is unioned into the selection as an extra detail point: the
+planet keeps a tight level-0 ring around each car even when the camera is a
+spectator, a free-fly observer or another player. The same list drives the
+create priority, so a car's ground streams before the far shell, and
+`VoxelColliderComponent` builds static bodies around every anchor, not just the
+camera. `AutoFocusAnchors` turns it off; `AnchorDetailDistance` (default two
+chunks), `MaxFocusAnchors` (8) and `AnchorScanInterval` (0.25 s) bound the cost.
+`RefreshFocusAnchors()` forces a rescan after a runtime spawn. A game can
+implement `ILodFocusAnchor` on its own AI car or rolling prop, or simply attach
+`VoxelFocusAnchorComponent` to any element and get the same treatment without
+touching the voxel packages. Full guide:
+[`LOD_FOCUS_ANCHORS.md`](LOD_FOCUS_ANCHORS.md).
 
 **Threaded meshing.** A chunk create or remesh takes the game thread only for
 sampling its density grid (and copying that grid, because a brush rewrites the
@@ -225,7 +241,7 @@ inactive data holders.
 | Budget | Value |
 |---|---|
 | Remesh dispatch per fixed tick | 4 ms (sampling only; meshing is on workers) |
-| Stream dispatch per fixed tick | 3 ms (16 ms on the initial coarse fill) |
+| Stream dispatch per fixed tick | 3 ms (16 ms on the initial fill) |
 | Chunks dispatched per fixed tick | 8 default, 12 in the sample |
 | Sector merges per fixed tick | 4 |
 | Mesh workers | 0 = logical cores minus one |
@@ -269,6 +285,11 @@ Only level-0 chunks collide, and the component clamps the radius to
 `DetailDistance - chunkSize` so a collidable mesh never carries a skirt. A
 remeshed chunk destroys and rebuilds its body (the backend has no in-place mesh
 shape swap); a brush rebuild swaps only the chunks it touched.
+
+Collision follows every focus anchor as well as the viewpoint, so a vehicle that
+the planet refined through `ILodFocusAnchor` also gets static bodies around it.
+Each anchor's body ring uses its own `LodFocusRadius` clamped to
+`CollisionRadius`, so a tight vehicle ring stays cheap.
 
 The sample adds a `GravitySourceComponent` and a character body. The backend
 already grounds character bodies along local gravity, which is what makes a

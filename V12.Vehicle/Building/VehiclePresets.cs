@@ -35,6 +35,20 @@ public sealed class VehiclePreset
     public float SpringRate { get; init; } = 38_000f;
     public float DamperRate { get; init; } = 4_200f;
 
+    /// <summary>
+    /// Suspension mount height in chassis space, or null for the default at the
+    /// bottom of the chassis box (<c>-height/2 + 0.03</c>).
+    /// <para>
+    /// This is the centre-of-gravity knob. The backend puts a body's inertia at
+    /// the collider centre, so the mounts also decide how high the mass sits:
+    /// raising them shortens the distance from the ground to the centre of mass
+    /// and raises the speed at which a corner tips the car over. Ride height,
+    /// wheel hub positions and the driver seat all derive from it, so a preset
+    /// stays geometrically consistent.
+    /// </para>
+    /// </summary>
+    public float? MountY { get; init; }
+
     public string TirePreset { get; init; } = "street";
     public string SurfacePreset { get; init; } = "asphalt";
     public string TransmissionPreset { get; init; } = "street5";
@@ -60,13 +74,17 @@ public sealed class VehiclePreset
         ChassisSize = new Vector3(1.90f, 1.20f, 4.40f),
         Mass = 1350f,
         Wheelbase = 2.65f,
-        Track = 1.56f,
+        // Wide stance and high mounts: a road car has to slide before it trips.
+        // The old values (track 1.56, mounts at the box floor) put the centre of
+        // mass 1.2 m up and tipped the car at a 0.65 g corner.
+        Track = 1.68f,
+        MountY = -0.30f,
         WheelRadius = 0.34f,
         WheelWidth = 0.24f,
         SuspensionLength = 0.38f,
         SuspensionTravel = 0.22f,
         SpringRate = 38_000f,
-        DamperRate = 4_200f,
+        DamperRate = 5_800f,
         TirePreset = "street",
         TransmissionPreset = "street5",
         Layout = DriveLayout.RearWheelDrive,
@@ -75,7 +93,7 @@ public sealed class VehiclePreset
         SteerRateDegrees = 240f,
         Downforce = 0f,
         Drag = 0.32f,
-        AntiRollStiffness = 9_000f,
+        AntiRollStiffness = 16_000f,
         BodyColor = new Vector3(0.30f, 0.40f, 0.30f),
     };
 

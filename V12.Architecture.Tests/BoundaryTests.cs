@@ -172,7 +172,7 @@ public sealed class BoundaryTests
     [Fact]
     public void Bindings_Source_ShouldNotHardcode_AuthoringToolNames()
     {
-        var source = ReadRepoFile("V12.Basic", "libs", "V12.Bindings", "CSharpScriptCompiler.cs");
+        var source = ReadRepoFile("V12.Bindings", "CSharpScriptCompiler.cs");
 
         Assert.DoesNotContain("V12Studio", source, StringComparison.Ordinal);
         Assert.DoesNotContain("V12StudioPak", source, StringComparison.Ordinal);

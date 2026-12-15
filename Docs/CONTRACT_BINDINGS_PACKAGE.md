@@ -64,21 +64,31 @@ Contract MyGame {
 }
 ```
 
-**This does not compile today.** With the bindings package installed,
-`import V12.Core;` resolves to nothing (it warns "never used") and `new Element`
-fails with `Unknown type 'Element'`. Namespaces need compiled facade modules
-(`lib/*.orbt`) in the package, which is `ccl bindgen` territory.
+**This compiles today, provided the facade package is installed next to the
+bindings package** (see §3, `-Facades`). Style B needs compiled facade modules
+(`lib/*.orbt`) in a package, which is `ccl bindgen` territory:
 
-`ccl bindgen V12.dll --coi ...` also fails right now:
+```powershell
+# Generates V12.Facades.coi covering the whole Finite.V12.All assembly set
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-v12-contract-bindings.ps1 -Facades
 
-```text
-Error: Could not load file or assembly 'Origami, Version=3.9.3.0'.
+ccl install build/contract/V12.Facades.coi
+ccl build   # the style-B script above now compiles with no --bind/--link
 ```
 
-The facade generator loads the target assembly and its references from the probe
-path, and `Origami` is not next to `V12.dll` in the bindings build output. Until
-that is fixed (copy the reference, or teach bindgen a probing path), style B is
-not servable. Use style A.
+Bindgen previously failed on real V12 outputs (`Could not load file or assembly
+'Origami, Version=3.9.3.0'` — dependencies are not copied flat beside a library
+build). It now probes target directories, `--probe` dirs, and the
+`.deps.json`/NuGet closure, skips members whose CLR names are not valid
+Contract identifiers (e.g. a record's `_<Clone>$`), and the compiler keeps
+facade method signatures in compiled modules so instance calls like
+`cube.AddComponent(...)` and type-rooted chains like
+`GameRoot.SelectedWorld.AddElement(...)` resolve. See
+[`../Contract/docs/BINDGEN.md`](../Contract/docs/BINDGEN.md).
+
+Prefer style A for new game code unless you specifically want CLR types: the
+binding modules are the smaller, stabler surface. Style B tracks the exact
+CLR API (including its churn) and the facade package is correspondingly large.
 
 ## 3. Build and install
 
@@ -89,6 +99,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-v12-contract-bind
 # Pack and install into a game project
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-v12-contract-bindings.ps1 -Install -Project ..\MyGame
 
+# Also generate the CLR facade package (all of Finite.V12.All) and install both
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-v12-contract-bindings.ps1 -Facades -Install -Project ..\MyGame
+
 # Reuse an existing build
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-v12-contract-bindings.ps1 -NoBuild
 ```
@@ -96,20 +109,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-v12-contract-bind
 | Option | Default | Meaning |
 |---|---|---|
 | `-Configuration` | `Release` | Build configuration. |
-| `-Output` | `build/contract/V12.Bindings.coi` | Archive to write. |
+| `-Output` | `build/contract/V12.Bindings.coi` | Bindings archive to write. |
+| `-FacadeOutput` | `V12.Facades.coi` beside `-Output` | Facade archive to write (with `-Facades`). |
 | `-Project` | current dir, walked upward | Project root for `-Install`. |
-| `-Install` | off | Run `ccl install` into that project. |
+| `-Install` | off | Run `ccl install` into that project (facades too, with `-Facades`). |
 | `-NoBuild` | off | Skip `dotnet build`. |
-| `-DryRun` | off | Print the command, change nothing. |
+| `-DryRun` | off | Print the commands, change nothing. |
+| `-Facades` | off | Also run `ccl bindgen` over the `Finite.V12.All` assembly set and pack `V12.Facades.coi`. |
 
 The script:
 
-1. builds `V12.Basic/libs/V12.Bindings/V12.Bindings.csproj`,
+1. builds `V12.Bindings/V12.Bindings.csproj` (top-level at the monorepo root),
 2. takes every `V12*.dll` from that build output (minus editor/MCP/Studio/SDK and
    test assemblies),
 3. runs `ccl pack V12.Bindings --bind <dll>... -o <out>`,
 4. reopens the archive and checks the manifest and the binding count,
-5. optionally installs.
+5. with `-Facades`: builds `V12.All`, stages every module assembly listed in
+   `V12.All.csproj` flat (with its `.deps.json`, so bindgen resolves packaged
+   dependencies from the NuGet cache), runs
+   `ccl bindgen <targets...> --bind V12.Bindings.dll --coi <facade-out>`, and
+   verifies the facade archive's module/binding counts,
+6. optionally installs.
 
 It deliberately does **not** ship `Contract.*` or `ObjektRT.*` assemblies. The
 compiler and the host already load those, and a second copy in `bindings/` only
@@ -127,8 +147,33 @@ V12.Bindings.coi
     ├── V12.Audio.dll
     ├── V12.Gravity.dll
     ├── V12.Physics.dll
-    └── V12.Rendering.dll
+    ├── V12.Rendering.dll
+    └── V12.Voice.dll
 ```
+
+The `-Facades` archive (`V12.Facades.coi`, currently ~15 MB) covers the whole
+`Finite.V12.All` set — every module `V12.All.csproj` references, derived from
+that file so new modules flow in automatically (`Bindings` itself ships as
+the `--bind` assembly, reserving the `V12.*` binding names):
+
+```text
+V12.Facades.coi
+├── manifest.json          # name V12, namespaces { V12, V12.Core, ... -> lib modules }
+├── lib/
+│   ├── V12.orbt
+│   ├── V12.Core.orbt
+│   ├── V12.Basic.orbt
+│   └── ...                # one module per generated facade namespace
+└── bindings/
+    ├── V12.dll            # every V12.All module assembly
+    ├── V12.Basic.dll
+    ├── ...
+    └── V12.Bindings.dll
+```
+
+Install both archives into a game project to use style A and B side by side;
+the binding modules win their reserved names, everything else resolves
+through the facades.
 
 `modules` is empty on purpose: there is no compiled module to import, only
 binding assemblies to register. `ccl install` extracts to
@@ -203,25 +248,32 @@ is a compile-time and editor-time fix: it is what lets `ccl build`, the LSP and
 ## 6. Verifying a change
 
 ```powershell
-# 1. Package builds and carries 7 assemblies
+# 1. Package builds and carries 8 assemblies
 tools/pack-v12-contract-bindings.ps1 -NoBuild
 
-# 2. A project compiles against it with no --bind
+# 2. A style-A project compiles against it with no --bind
 ccl install build/contract/V12.Bindings.coi
 ccl build
+
+# 3. Facades: full Finite.V12.All set, then a style-B project compiles too
+tools/pack-v12-contract-bindings.ps1 -Facades -NoBuild
+ccl install build/contract/V12.Facades.coi
+ccl build   # with `import V12.Core; ... new Element(...)` in Main.ct
 ```
 
 A new binding module added to `V12.Bindings` needs nothing else: rebuild the
 package, reinstall, and the module appears. A module that calls into a *new*
 assembly needs that assembly's `V12*.dll` in the build output, which the `V12*`
-sweep already covers.
+sweep already covers. A new *engine module* joins the facade package by being
+referenced from `V12.All.csproj` (`Finite.V12.All`); `-Facades` derives its
+target list from there.
 
 ## 7. Known gaps
 
-- **The `vcsdk new` template does not compile** (section 2B). Either rewrite it
-  to binding-module style, or fix `bindgen` for V12 assemblies first.
-- **`ccl bindgen` needs `Origami` on the probe path** before facade packages can
-  be produced.
+- **Scaffolding does not install the packages for you.** A fresh `vcsdk new`
+  game still needs `ccl install` for `V12.Bindings.coi` (style A) and
+  `V12.Facades.coi` (style B) before `ccl build`/`vcsdk build` succeeds. The
+  template script itself is style B and compiles once both are installed.
 - **No simulated clock binding.** `V12.Time` does not exist; `DateTime.Now()` and
   `Time.Now()` are wall clock. See
   [`CONTRACT_TIME_AND_CALENDARS.md`](CONTRACT_TIME_AND_CALENDARS.md).

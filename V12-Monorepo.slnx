@@ -15,7 +15,7 @@
     <Project Path="Contract/libs/Objekt-RT/src/ObjectRT.VM/ObjectRT.VM.csproj" />
   </Folder>
   <Folder Name="/libs/">
-    <Project Path="V12.Basic/libs/V12.Bindings/V12.Bindings.csproj" />
+    <Project Path="V12.Bindings/V12.Bindings.csproj" />
   </Folder>
   <Folder Name="/Nova/">
     <Project Path="Nova/Nova.SDK/Nova.SDK.csproj" />

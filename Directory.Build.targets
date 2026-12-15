@@ -15,7 +15,7 @@
     <V12HostProject>$(V12MonorepoRoot)V12.Host/V12.Host.csproj</V12HostProject>
     <V12PaperProject>$(V12MonorepoRoot)V12.Paper/V12.Paper.csproj</V12PaperProject>
     <V12EditorProject>$(V12MonorepoRoot)V12.Editor/V12.Editor.csproj</V12EditorProject>
-    <V12BindingsProject>$(V12MonorepoRoot)V12.Basic/libs/V12.Bindings/V12.Bindings.csproj</V12BindingsProject>
+    <V12BindingsProject>$(V12MonorepoRoot)V12.Bindings/V12.Bindings.csproj</V12BindingsProject>
     <ContractRuntimeProject>$(V12MonorepoRoot)Contract/Contract.Runtime/Contract.Runtime.csproj</ContractRuntimeProject>
   </PropertyGroup>
 </Project>
