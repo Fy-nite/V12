@@ -15,6 +15,27 @@ namespace V12.Architecture.Tests;
 public sealed class NetworkWorldLinkTests
 {
     [Fact]
+    public void DeliveryFor_EscalatesOnPerPeerCapNotGlobalConstant()
+    {
+        // A peer mid-MTU-discovery reports a smaller cap than the global
+        // NetConstants.MaxUnreliableDataSize; payloads over the peer cap must
+        // escalate even when they fit under the global constant.
+        var update = new MessageDTO { MessageType = MessageType.WorldElementUpdate };
+        Assert.Equal(
+            LiteNetLib.DeliveryMethod.Unreliable,
+            LiteNetWire.DeliveryFor(update, payloadSize: 500, maxSinglePacketSize: 1023).Method);
+        Assert.Equal(
+            LiteNetLib.DeliveryMethod.ReliableOrdered,
+            LiteNetWire.DeliveryFor(update, payloadSize: 1100, maxSinglePacketSize: 1023).Method);
+
+        // Reliable types are never demoted regardless of cap.
+        var lifecycle = new MessageDTO { MessageType = MessageType.WorldSync };
+        Assert.Equal(
+            LiteNetLib.DeliveryMethod.ReliableOrdered,
+            LiteNetWire.DeliveryFor(lifecycle, payloadSize: 500, maxSinglePacketSize: 1023).Method);
+    }
+
+    [Fact]
     public void HostAndClient_ExchangeSnapshotAndScopedSyncValue()
     {
         int port = FreeUdpPort();
@@ -218,7 +239,10 @@ public sealed class NetworkWorldLinkTests
         _ = firstClient.ConnectAsync();
         Assert.True(WaitUntil(() => firstClient.IsConnected, 8),
             "first client did not connect");
-        Assert.True(WaitUntil(() => firstCables.ReceiveQueue.Any(
+
+        // The join burst is drained after a world update (it mutates the tree on
+        // the game thread), so a host that never ticks never sends a snapshot.
+        Assert.True(PumpHostUntil(hostRoot, () => firstCables.ReceiveQueue.Any(
                 message => message.MessageType == MessageType.WorldSync), 8),
             "first client did not receive its join snapshot");
 
@@ -230,13 +254,37 @@ public sealed class NetworkWorldLinkTests
         _ = secondClient.ConnectAsync();
         Assert.True(WaitUntil(() => secondClient.IsConnected, 8),
             "second client did not connect");
-        Assert.True(WaitUntil(() => secondCables.ReceiveQueue.Any(
+        Assert.True(PumpHostUntil(hostRoot, () => secondCables.ReceiveQueue.Any(
                 message => message.MessageType == MessageType.WorldSync), 8),
             "second client did not receive its join snapshot");
 
-        Thread.Sleep(500);
+        PumpHostFor(hostRoot, TimeSpan.FromMilliseconds(500));
         Assert.DoesNotContain(firstCables.ReceiveQueue,
             message => message.MessageType == MessageType.WorldSync);
+    }
+
+    /// <summary>Ticks the host while waiting: the join burst runs after an update.</summary>
+    private static bool PumpHostUntil(GameRoot hostRoot, Func<bool> condition, int seconds)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            hostRoot.Update(1f / 60f);
+            if (condition()) return true;
+            Thread.Sleep(5);
+        }
+
+        return condition();
+    }
+
+    private static void PumpHostFor(GameRoot hostRoot, TimeSpan duration)
+    {
+        var deadline = DateTime.UtcNow + duration;
+        while (DateTime.UtcNow < deadline)
+        {
+            hostRoot.Update(1f / 60f);
+            Thread.Sleep(5);
+        }
     }
 
     private static bool WaitUntil(Func<bool> condition, int seconds)

@@ -274,6 +274,13 @@ target list from there.
   game still needs `ccl install` for `V12.Bindings.coi` (style A) and
   `V12.Facades.coi` (style B) before `ccl build`/`vcsdk build` succeeds. The
   template script itself is style B and compiles once both are installed.
+- **Built paks ship compiled code only.** `vcsdk build` stages the single
+  `ccl build` bundle as `scripts/main.orbt` (registered as an
+  `ObjektRTGamepak`/`IV12Gamepak`, no host-side recompile) and precompiles
+  `scripts/**/*.cs` components into `paks/V12CSharp_<project>.dll`; `.ct`/`.cs`
+  sources and `.purr` packages are not packed. The bundle entry is the first
+  `Main` type in bundle order, so keep `Main` in one contract — the build
+  warns when a bundle carries several.
 - **No simulated clock binding.** `V12.Time` does not exist; `DateTime.Now()` and
   `Time.Now()` are wall clock. See
   [`CONTRACT_TIME_AND_CALENDARS.md`](CONTRACT_TIME_AND_CALENDARS.md).

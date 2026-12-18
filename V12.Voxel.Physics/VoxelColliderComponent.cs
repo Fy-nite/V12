@@ -52,6 +52,17 @@ public sealed class VoxelColliderComponent : ComponentBase
     private bool _warnedBackend;
     private bool _warnedScale;
 
+    public VoxelColliderComponent()
+    {
+        // Collision bodies are per-peer local physics state: every peer must
+        // build its own for the terrain it stands on, including clients where
+        // the planet element is a host-owned replica (default Simulator scope
+        // would never tick there, leaving clients with no ground at all).
+        // This component writes no replicated state, so running everywhere
+        // cannot fight a simulating user.
+        SimulationScope = ComponentSimulationScope.Everywhere;
+    }
+
     public override string Name => "Voxel Collider";
     public override string Description => "Static chunk colliders for a voxel planet";
 

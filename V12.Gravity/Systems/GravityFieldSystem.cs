@@ -11,7 +11,9 @@ namespace V12.Gravity.Systems
     /// Rebuilds the active <see cref="GravityField"/> from every enabled
     /// <see cref="GravitySourceComponent"/> in the ticking worlds and hands it to
     /// the physics backend. Register this before the physics step service so the
-    /// field is current for the tick.
+    /// field is current for the tick. Replicated (remote) worlds ticked by the
+    /// replica pass contribute their sources too: the elements this peer
+    /// simulates from them step in this peer's backend and need the field.
     ///
     /// The source list is cached. Discovering sources is an O(world) tree walk,
     /// so it only runs when the world structure changes or on a slow rescan
@@ -79,9 +81,19 @@ namespace V12.Gravity.Systems
         {
             _sources.Clear();
 
-            foreach (var world in _root.WorldManager.ActiveWorlds)
+            // Simulated worlds are the usual source set (the old ActiveWorlds
+            // meaning). A remote world is never simulated here, but when the
+            // replica pass ticks this peer's locally-owned elements from it,
+            // their bodies step in this peer's physics backend and need the
+            // world's gravity — a planet's field does not stop existing on a
+            // client just because the client does not own the planet.
+            foreach (var session in _root.WorldManager.Sessions)
             {
+                var world = session.World;
                 if (!world.TickingEnabled) continue;
+
+                bool replicaTicked = session.SimulateRemoteWorld && session.Applied.Hydrated;
+                if (!session.Applied.Simulated && !replicaTicked) continue;
 
                 Observe(world);
                 foreach (var root in world.Root)

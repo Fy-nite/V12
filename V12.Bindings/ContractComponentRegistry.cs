@@ -175,9 +175,9 @@ namespace V12.Bindings
                 var entry = new TypeEntry(type.Name, runtime, path)
                 {
                     Ctor = type.GetMethod(".ctor"),
-                    OnAttach = type.GetMethod("on_attach"),
-                    OnUpdate = type.GetMethod("on_update"),
-                    OnDetach = type.GetMethod("on_detach"),
+                    OnAttach = Hook(type, "on_attach"),
+                    OnUpdate = Hook(type, "on_update"),
+                    OnDetach = Hook(type, "on_detach"),
                 };
 
                 _types[type.Name] = entry;
@@ -190,6 +190,82 @@ namespace V12.Bindings
                 Console.WriteLine($"[ContractComponents] No component types found in {Path.GetFileName(path)}");
 
             return results;
+        }
+
+        /// <summary>
+        /// Registers the component types declared in a module that is already
+        /// loaded in <paramref name="runtime"/> — the built-pak path, where a
+        /// <c>.ct</c> gamepak and its components ship together in one
+        /// <c>.orbt</c> bundle and there are no per-component files to load.
+        /// A type qualifies when it derives from <c>ComponentBase</c> or declares
+        /// a lifecycle hook; ClrImport facade/synthesized types are skipped
+        /// (they are CLR types, not Contract components).
+        /// </summary>
+        public int RegisterModuleTypes(ContractRuntime runtime, string sourcePath)
+        {
+            var reflector = runtime.Reflector;
+            if (reflector == null) return 0;
+
+            var module = reflector.Module;
+            int count = 0;
+            foreach (var type in reflector.GetTypes())
+            {
+                if (!type.IsClass || type.IsAbstract) continue;
+                if (HasClrImportAttribute(module, type)) continue;
+
+                // Qualification is deliberately stricter than hook resolution
+                // below: gamepak entry contracts declare a PascalCase
+                // OnUpdate tick, and they are not components.
+                bool hasSnakeHook = type.GetMethod("on_attach") != null
+                    || type.GetMethod("on_update") != null
+                    || type.GetMethod("on_detach") != null;
+                if (!hasSnakeHook && !InheritsComponentBase(type)) continue;
+
+                var entry = new TypeEntry(type.Name, runtime, sourcePath)
+                {
+                    Ctor = type.GetMethod(".ctor"),
+                    OnAttach = Hook(type, "on_attach"),
+                    OnUpdate = Hook(type, "on_update"),
+                    OnDetach = Hook(type, "on_detach"),
+                };
+
+                _types[type.Name] = entry;
+                count++;
+                Console.WriteLine($"[ContractComponents] Registered '{type.Name}' from {Path.GetFileName(sourcePath)}" +
+                    (entry.HasLifecycle ? "" : " (no lifecycle hooks)"));
+            }
+            return count;
+        }
+
+        private static RtMethodInfo? Hook(TypeInfo type, string snakeName)
+        {
+            var direct = type.GetMethod(snakeName);
+            if (direct != null) return direct;
+            // PascalCase fallback ("on_update" -> "OnUpdate"): templates and
+            // gamepak-style scripts name the tick hook OnUpdate.
+            string pascal = string.Concat(snakeName.Split('_').Select(p =>
+                p.Length == 0 ? "" : char.ToUpperInvariant(p[0]) + p[1..]));
+            return type.GetMethod(pascal);
+        }
+
+        private static bool InheritsComponentBase(TypeInfo type)
+        {
+            for (var b = type.BaseType; b != null; b = b.BaseType)
+            {
+                if (b.Name == "ComponentBase" || b.Name.EndsWith(".ComponentBase", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasClrImportAttribute(ORBTModule module, TypeInfo type)
+        {
+            foreach (var attr in type.Record.Attributes)
+            {
+                if (module.Resolve(attr.NameIndex).Equals("ClrImport", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>Loads every script file under <paramref name="directory"/>

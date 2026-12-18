@@ -34,6 +34,19 @@ public sealed class GrabberInputTests
         public void AddForce(Vector3 force) { }
         public void AddTorque(Vector3 torque) { }
         public void SetKinematic(bool kinematic) => IsDynamic = !kinematic;
+
+        /// <summary>Integrates the angular velocity the grabber writes, so a test
+        /// can observe the orientation the grab is driving toward.</summary>
+        public void Integrate(float dt)
+        {
+            float speed = AngularVelocity.Length();
+            if (speed <= 1e-5f)
+                return;
+
+            var axis = AngularVelocity / speed;
+            Rotation = Quaternion.Normalize(
+                Quaternion.CreateFromAxisAngle(axis, speed * dt) * Rotation);
+        }
     }
 
     private sealed class FakePhysics : IPhysicsBackend
@@ -134,6 +147,60 @@ public sealed class GrabberInputTests
 
         Assert.True(grabber.IsHolding);
         Assert.Same("Target", grabber.HeldElement?.Name);
+    }
+
+    [Fact]
+    public void HeldRotationTracksOnlyTheAimDeltaFromTheGrabFacing()
+    {
+        var (root, grabber, physics) = CreateGrabber();
+
+        // The object is already rotated 90 deg about Y when grabbed, and the
+        // grabber is aiming straight down -Z.
+        var body = (FakeBody)physics.Target!;
+        var objectRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        body.Rotation = objectRotation;
+
+        var input = root.Registry.Get<InputService>()!;
+        input.SendEvent(new InputEvent
+        {
+            Type = InputEventType.ButtonDown,
+            Name = "mouse_left",
+            Button = PointerButton.Left,
+            IsPressed = true,
+        });
+        grabber.Update(1f / 60f);
+        Assert.True(grabber.IsHolding);
+
+        // Same aim for a tick: a grab must not impart the grab-time aim
+        // rotation, so the held body keeps its authored orientation.
+        grabber.Update(1f / 60f);
+        Assert.True(
+            Quaternion.Dot(Quaternion.Normalize(body.Rotation), objectRotation) > 0.9999f,
+            $"grabbing must not rotate the object; dot={Quaternion.Dot(body.Rotation, objectRotation):F4}");
+
+        // Turn the aim 90 deg: the body turns by that delta on top of its own
+        // orientation, not by (aim * body * aim^-1).
+        var aimTurn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+        setAim(grabber, aimTurn);
+
+        for (int i = 0; i < 120; i++)
+        {
+            grabber.Update(1f / 60f);
+            body.Integrate(1f / 60f);
+        }
+
+        var expected = aimTurn * objectRotation;
+        Assert.True(
+            Quaternion.Dot(Quaternion.Normalize(body.Rotation), expected) > 0.999f,
+            $"body should be aimDelta * original; dot={Quaternion.Dot(Quaternion.Normalize(body.Rotation), expected):F4}");
+    }
+
+    /// <summary>Rotates the player the grabber aims from (the camera is a child,
+    /// so its world rotation follows once).</summary>
+    private static void setAim(GrabberComponent grabber, Quaternion turn)
+    {
+        var owner = grabber.Owner!;
+        owner.LocalTransform = new TRS(owner.LocalTransform.Position, turn, Vector3.One);
     }
 
     [Fact]

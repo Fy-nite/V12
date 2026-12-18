@@ -276,6 +276,16 @@ namespace V12.Bindings
                 }
             }
 
+            // Explicit extras first: build-time callers (vcsdk) pass the engine
+            // assemblies they were compiled against, which may not be loaded
+            // in this process yet — the scans below only see loaded assemblies
+            // plus whatever sits beside the host executable.
+            if (extra != null)
+            {
+                foreach (var assembly in extra)
+                    Add(assembly);
+            }
+
             Add(typeof(object).Assembly);
             try { Add(AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "System.Private.CoreLib")); } catch { }
             try { Add(typeof(object).Module.Assembly); } catch { }

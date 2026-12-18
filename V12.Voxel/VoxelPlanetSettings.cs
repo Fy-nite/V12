@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using MongoDB.Bson.Serialization.Attributes;
 
 namespace V12.Voxel;
 
@@ -77,6 +78,7 @@ public sealed class VoxelPlanetSettings
     /// so LOD and raycast bounds follow the real shape. Not serialized; the
     /// component loads it from an asset path.
     /// </summary>
+    [BsonIgnore]
     public IPlanetSurface? Surface { get; set; }
 
     /// <summary>World size of one chunk edge at level 0, in metres.</summary>

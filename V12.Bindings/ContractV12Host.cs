@@ -83,14 +83,48 @@ namespace V12.Bindings
             if (_hasLoaded)
                 ClearSpawnedElements();
 
+            // The script may link assemblies with <AssemblyRef("Name")>: the
+            // compiled module carries those annotations, so let the runtime
+            // register the named assemblies (and any <ClrImport> types) before
+            // the module runs. Without this, calls into a linked assembly such
+            // as V12.Paper fall through as unresolved native methods.
+            _runtime.PrepareModule(module);
             _runtime.Inner.LoadModule(module);
+
+            // Register any component types this script declares (e.g.
+            // `Contract Spinner: ComponentBase`) before Main runs, mirroring
+            // the precompiled-bundle path in ObjektRTGamepak.
+            var gameRoot = GameRoot.Instance;
+            if (gameRoot != null)
+            {
+                var registry = ContractComponentRegistry.FromGameRoot() ?? new ContractComponentRegistry();
+                registry.Register(gameRoot);
+                registry.RegisterModuleTypes(_runtime, _scriptPath);
+            }
 
             if (!_hasLoaded)
                 CaptureBaseline();
 
-            var entry = ContractRuntime.FindEntry(module);
-            if (entry != null)
-                _runtime.CallMethod<object?>(entry);
+            var entry = GamepakEntryResolver.Resolve(_runtime);
+            if (entry == null)
+            {
+                GameRoot.Log.Warning(
+                    "Contract script '{Path}' has no entry point; nothing was called. " +
+                    "Declare `static fn Main()` or implement IV12Gamepack (Initialize()/OnStart()) on the entry contract.",
+                    _scriptPath);
+            }
+            else if (entry.IsLifecycle)
+            {
+                var instance = GamepakEntryResolver.AllocateInstance(_runtime, entry);
+                if (entry.InitializeHook != null)
+                    GamepakEntryResolver.CallHook(_runtime, entry.InitializeHook, instance);
+                if (entry.StartHook != null)
+                    GamepakEntryResolver.CallHook(_runtime, entry.StartHook, instance);
+            }
+            else
+            {
+                _runtime.CallMethod<object?>(entry.StaticMain!);
+            }
 
             _hasLoaded = true;
         }

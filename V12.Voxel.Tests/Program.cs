@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Numerics;
 using V12.Core;
+using V12.Core.Interfaces;
+using V12.Core.Networking;
 using V12.Voxel;
 using V12.Voxel.Components;
 
@@ -36,6 +39,7 @@ internal static class Program
         CheckBrushUpdatesCoarseCachedChunk();
         CheckSectorMerge();
         CheckComponentStreamsChunks();
+        CheckComponentSurvivesReplicationRoundTrip();
         CheckSampleScaleSelection();
 
         Console.WriteLine(_failures == 0
@@ -577,6 +581,75 @@ internal static class Program
             $"cached grids exist while chunks are loaded ({planet.Terrain?.CachedChunkCount})");
 
         world.DetachAll();
+    }
+
+    /// <summary>
+    /// Regression: replication BSON-writes the component as-is. The loaded
+    /// baked surface (<see cref="PlanetSdf"/> behind <c>IPlanetSurface</c>)
+    /// has no BSON discriminator mapping, so a client used to fail the whole
+    /// deserialize and drop the planet. Surface/Terrain are runtime state
+    /// ([BsonIgnore]) rebuilt per peer from <c>SurfaceMapPath</c> instead.
+    /// </summary>
+    private static void CheckComponentSurvivesReplicationRoundTrip()
+    {
+        var root = new GameRoot();
+        root.Registry.RegisterOrReplace("AssetResolver", new StubAssetResolver());
+        var world = new World("Voxel") { TickingEnabled = true };
+        root.Worlds.Add(world);
+        root.SelectWorld(world);
+
+        var element = new Element("Planet");
+        var planet = new VoxelPlanetComponent
+        {
+            Radius = 12f,
+            VoxelSize = 1f,
+            ChunkCells = 8,
+            SurfaceMapPath = "planet_faces",
+            SurfaceScale = 1f,
+            CrustThickness = 1f,
+            DetailDistance = 16f,
+            ViewDistance = 32f,
+            MaxLoadedChunks = 512,
+        };
+        element.AddComponent(planet);
+        world.AddElement(element);
+        root.Initialize();
+
+        for (int i = 0; i < 600 && planet.Surface is null; i++)
+            root.FixedUpdate(1f / 60f);
+
+        Check(planet.Surface is PlanetSdf, "baked surface loads from the asset path");
+
+        var dto = AncientCompressor.CompressComponent(planet);
+        Check(dto is not null, "planet component serializes for replication");
+
+        var clone = dto is null ? null : AncientCompressor.DecompressComponent(dto) as VoxelPlanetComponent;
+        Check(clone is not null, "planet component survives a replication BSON round-trip");
+        if (clone is not null)
+        {
+            Check(clone.SurfaceMapPath == "planet_faces", "surface map path replicates");
+            Check(clone.Surface is null, "baked surface is not serialized (rebuilt per peer)");
+            Check(clone.Radius > 0f, "planet settings replicate");
+        }
+
+        world.DetachAll();
+    }
+
+    /// <summary>Serves six tiny constant-radius faces (2x2 texels at 12 m) in memory.</summary>
+    private sealed class StubAssetResolver : IAssetResolver
+    {
+        public string Resolve(string uri) => uri;
+
+        public Stream Open(string uri)
+        {
+            var bytes = new byte[4 * sizeof(float)];
+            for (int i = 0; i < 4; i++)
+                BitConverter.GetBytes(12f).CopyTo(bytes, i * sizeof(float));
+            return new MemoryStream(bytes);
+        }
+
+        public void Mount(string mountPoint, string physicalPath) { }
+        public void Unmount(string mountPoint) { }
     }
 
     private static void CheckBrushCarvesAndRemeshes()

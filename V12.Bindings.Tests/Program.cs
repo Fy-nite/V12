@@ -223,6 +223,162 @@ try
     Check(linkWidth is double lw && Math.Abs(lw - 1.5) < 1e-6, $"assembly-link called real V12 API (Width={linkWidth})");
     File.Delete(linkPath);
 
+    // The SDK template's type-rooted chain, compiled from source through the
+    // linked-assembly path (the dev/unpacked pak fallback). Regression guard
+    // for "External method 'GameRoot.SelectedWorld.AddElement' not found":
+    // SelectedWorld is an instance property reached through the type name.
+    // Own subdir, not the Temp root: the compiler content-scans the importing
+    // file's directory tree for namespace imports, and %TEMP% can hold stray
+    // .ct experiments that would otherwise win resolution.
+    string chainDir = Path.Combine(Path.GetTempPath(), $"v12_link_chain_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(chainDir);
+    string chainPath = Path.Combine(chainDir, "chain.ct");
+    File.WriteAllText(chainPath, """
+        import V12.Core;
+        import V12.Basic;
+
+        Contract Program {
+            static fn Main() {
+                var cube = new Element("linkcube");
+                cube.AddComponent(new BoxMesh());
+                GameRoot.SelectedWorld.AddElement(cube);
+            }
+        }
+
+        Contract Spinner: ComponentBase {
+            fn on_attach() {
+            }
+
+            fn on_update(dt: float) {
+            }
+        }
+        """);
+    var chainHost = ContractV12Host.Create(chainPath, V12LinkedAssemblies.All);
+    Check(chainHost != null, "assembly-link template-chain host created");
+    var linkCube = root.FindElement(e => e.Name == "linkcube");
+    Check(linkCube != null && world!.Root.Contains(linkCube),
+        "GameRoot.SelectedWorld.AddElement(cube) spawned into the selected world");
+    var chainRegistry = ContractComponentRegistry.FromGameRoot();
+    Check(chainRegistry != null && chainRegistry.TypeNames.Contains("Spinner"),
+        "component contract in source script registered alongside the gamepak entry");
+    Check(chainRegistry != null && !chainRegistry.TypeNames.Contains("Program"),
+        "gamepak entry type is not registered as a component");
+    File.Delete(chainPath);
+    Directory.Delete(chainDir);
+
+    // Safe-access (?.) on a ClrImport facade field: `?.ServiceInstance` must
+    // dispatch through the native resolver like a plain member read, not emit
+    // ldfld against a module field table the external type has no record in
+    // ("Unresolved field 'V12.Core.Registry.RegistryService.ServiceInstance'"
+    // at module load). Mirrors the garage gamepak's HUD line.
+    string uiDir = Path.Combine(Path.GetTempPath(), $"v12_link_ui_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(uiDir);
+    string uiPath = Path.Combine(uiDir, "ui.ct");
+    File.WriteAllText(uiPath, """
+        import V12.Core;
+        import V12.Basic;
+
+        Contract Program {
+            static fn Main() {
+                var ui = GameRoot.Instance.Registry.Get("UIBuilder")?.ServiceInstance as UIBuilder;
+                ui.Label(ui.Root, "Hello", "Score: 9");
+            }
+        }
+        """);
+    var uiHost = ContractV12Host.Create(uiPath, V12LinkedAssemblies.All);
+    Check(uiHost != null, "assembly-link UIBuilder safe-access host created");
+    var uiSvc = root.Registry.Get("UIBuilder")?.ServiceInstance as V12.Core.UI.UIBuilder;
+    var helloLabel = uiSvc?.Root.Children.FirstOrDefault(c => c.Name == "Hello");
+    Check(helloLabel?.GetComponent<V12.Components.UI.LabelComponent>()?.Text == "Score: 9",
+        "UIBuilder.Label via ?.ServiceInstance added the label under the canvas root");
+    File.Delete(uiPath);
+    Directory.Delete(uiDir);
+
+    // ContractGamepack watches its .ct source: OnStart starts a
+    // ContractHotReloader and the registered tick service pumps it, so a
+    // save recompiles + re-runs the entry with no manual Reload() call.
+    // Own subdir for the same content-scan reason as the chain test above.
+    string hotDir = Path.Combine(Path.GetTempPath(), $"v12_link_hot_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(hotDir);
+    string hotPath = Path.Combine(hotDir, "hot.ct");
+    File.WriteAllText(hotPath, """
+        Contract Program {
+            static fn Main() {
+                V12.World.SpawnElement("hotpack_v1");
+            }
+        }
+        """);
+    var hotPack = new ContractGamepack(hotPath, "HotPack");
+    hotPack.Initialize();
+    hotPack.OnStart();
+    Check(hotPack.HotReloader != null && hotPack.WatchForChanges,
+        "ContractGamepack.OnStart started watching its .ct source");
+    Check(root.FindElement(e => e.Name == "hotpack_v1") != null,
+        "ContractGamepack initial Main spawned 'hotpack_v1'");
+
+    void TickServices()
+    {
+        foreach (var svc in root.Registry.GetAll<V12.Core.Core.Interfaces.IGameService>())
+            svc.Update(0.016f);
+    }
+
+    File.WriteAllText(hotPath, """
+        Contract Program {
+            static fn Main() {
+                V12.World.SpawnElement("hotpack_v2");
+            }
+        }
+        """);
+    bool reloaded = false;
+    for (int i = 0; i < 50 && !reloaded; i++)
+    {
+        Thread.Sleep(100);
+        TickServices();
+        reloaded = root.FindElement(e => e.Name == "hotpack_v2") != null;
+    }
+    Check(reloaded, "ContractGamepack save + tick reloaded the script ('hotpack_v2')");
+    Check(root.FindElement(e => e.Name == "hotpack_v1") == null,
+        "hot reload despawned the previous run's element");
+
+    ((V12.IV12GamepackLifecycle)hotPack).OnStop();
+    Check(hotPack.HotReloader == null, "ContractGamepack.OnStop disposed the watcher");
+    File.Delete(hotPath);
+    Directory.Delete(hotDir);
+
+    // A script that fails its FIRST load still gets a watcher + tick, so
+    // fixing it and saving retries live instead of requiring a restart.
+    string brokenDir = Path.Combine(Path.GetTempPath(), $"v12_link_broken_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(brokenDir);
+    string brokenPackPath = Path.Combine(brokenDir, "broken.ct");
+    File.WriteAllText(brokenPackPath, "Contract Program { static fn Main() { V12.World.Nope(); } }");
+    var brokenPack = new ContractGamepack(brokenPackPath, "BrokenPack");
+    brokenPack.Initialize();
+    bool startThrew = false;
+    try { brokenPack.OnStart(); }
+    catch (ContractCompileException) { startThrew = true; }
+    Check(startThrew && brokenPack.HotReloader != null,
+        "ContractGamepack broken first load rethrows but keeps the watcher");
+
+    Thread.Sleep(300); // respect the reloader's debounce window
+    File.WriteAllText(brokenPackPath, """
+        Contract Program {
+            static fn Main() {
+                V12.World.SpawnElement("hotpack_fixed");
+            }
+        }
+        """);
+    bool fixedLoaded = false;
+    for (int i = 0; i < 50 && !fixedLoaded; i++)
+    {
+        Thread.Sleep(100);
+        TickServices();
+        fixedLoaded = root.FindElement(e => e.Name == "hotpack_fixed") != null;
+    }
+    Check(fixedLoaded, "fixed save after broken start reloads live ('hotpack_fixed')");
+    ((V12.IV12GamepackLifecycle)brokenPack).OnStop();
+    File.Delete(brokenPackPath);
+    Directory.Delete(brokenDir);
+
     File.Delete(scriptPath);
 }
 catch (Exception ex)

@@ -470,7 +470,7 @@ Never written:
 - Audio, interaction and script runtime state (`IsPlaying`, `IsPaused`, `Key`,
   `Runtime`, `IsInitialized`, and the like).
 - Components with `IsPersistent == false`.
-- Element subtrees marked transient by `NonPersistentComponent` (editor gizmos).
+- Element subtrees marked transient by `NonPersistentComponent` (editor gizmos). Subtrees marked by `LocalOnlyComponent` are written: that marker only excludes them from sync and runtime saves.
 - Properties marked `[BsonIgnore]`, and `ISyncValue` members.
 
 Consequences you will meet:

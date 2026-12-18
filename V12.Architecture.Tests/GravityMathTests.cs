@@ -246,6 +246,37 @@ public sealed class GravityMathTests
     }
 
     [Fact]
+    public void GravityFieldSystem_CollectsSourcesFromReplicatedWorlds()
+    {
+        // A client's world is a remote replica: never in the simulated set,
+        // but the replica pass ticks this peer's owned elements from it, and
+        // those bodies step in the local backend. Their gravity sources must
+        // still feed the field or locally simulated bodies float.
+        var root = new GameRoot();
+        var world = new World("GravityRemote");
+        var planet = new Element("Planet");
+        planet.AddComponent(new GravitySourceComponent { Mu = 1000f, SurfaceRadius = 10f });
+        world.AddElement(planet);
+
+        var session = root.WorldManager.OpenWorld(
+            world,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        Assert.False(session.Applied.Simulated);
+        Assert.True(session.Applied.Hydrated);
+
+        var system = new GravityFieldSystem(root);
+        system.Initialize(root);
+        system.Update(1f / 60f);
+
+        Assert.Equal(1, system.LastSourceCount);
+        var acceleration = system.Field.SampleAcceleration(new Vector3(10f, 0f, 0f));
+        Assert.InRange(acceleration.X, -10.1f, -9.9f);
+    }
+
+    [Fact]
     public void GravityFieldSystem_CachesSourceDiscovery()
     {
         var root = new GameRoot();

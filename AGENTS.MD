@@ -30,7 +30,7 @@ with features being implemented, please write up some changelogs in `docs/CHANGE
 
 === renderers ===
 
-Pulsar and Rockstar are currently discontinued but kept in this repository.
+Pulsar is currently discontinued but kept in this repository. Rockstar is alive and active (undiscontinued as of Dec 2026).
 
 for all new samples, testing and what not. please use NovaV2, and please append `--xr-mode off` when testing desktop games.
 

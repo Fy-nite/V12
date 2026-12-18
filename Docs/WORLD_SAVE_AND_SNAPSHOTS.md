@@ -29,7 +29,7 @@ var result = root.SaveWorld("saves/room1.v12save", world);
 // result.ElementCount, result.ComponentCount, result.Bytes, result.Diagnostics
 ```
 
-- Skips `NonPersistentComponent` subtrees.
+- Skips `NonPersistentComponent` and `LocalOnlyComponent` subtrees.
 - Skips `IsPersistent=false` components unless
   `WorldSaveOptions.IncludeRuntimeOnlyComponents` is set.
 - `PinUids` defaults to `true`; a save can therefore mark the live world dirty
@@ -89,7 +89,7 @@ metadata. Clock/random metadata is captured; pass
 
 ## What is not saved
 
-- Local-only (`NonPersistentComponent`) subtrees.
+- Local-only (`NonPersistentComponent` / `LocalOnlyComponent`) subtrees.
 - Runtime-only components unless explicitly included.
 - Script VM state: `ScriptComponent` re-runs `on_init`.
 - `SyncValue<T>` values unless a component implements `IComponentSaveState`.

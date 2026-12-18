@@ -166,8 +166,23 @@ public sealed class VehicleSeatController : ComponentBase
         if (ResolveRig() is not { } rig)
             return false;
 
+        // Another player's replicated occupancy wins over the local anchor:
+        // without this every peer could sit in the same seat at once.
+        long localId = SeatComponent.LocalPlayerIdFor(rig);
+        if (seat.OccupantPlayerId != 0 && seat.OccupantPlayerId != localId)
+        {
+            GameRoot.Log?.Warning(
+                "[VehicleSeat] Refused seat '{Seat}': occupied by player {Occupant}",
+                seat.Owner?.Name, seat.OccupantPlayerId);
+            return false;
+        }
+
         if (!seat.TryEnter(rig))
             return false;
+
+        GameRoot.Log?.Information(
+            "[VehicleSeat] Player {Player} entered seat '{Seat}'",
+            localId, seat.Owner?.Name);
 
         Current = seat;
         CurrentVehicle = FindVehicle(seat);
@@ -207,15 +222,16 @@ public sealed class VehicleSeatController : ComponentBase
             return false;
 
         float bestDistance = Reach * Reach;
+        long localId = SeatComponent.LocalPlayerIdFor(rig);
         var world = GameRoot.Instance?.GetWorldForElement(owner);
         if (world is not null)
         {
             foreach (var element in world.Root)
-                VisitForSeat(element, rig.Body.Position, aimed, ref seat, ref bestDistance);
+                VisitForSeat(element, rig.Body.Position, aimed, localId, ref seat, ref bestDistance);
         }
         else
         {
-            VisitForSeat(owner.GetRoot(), rig.Body.Position, aimed, ref seat, ref bestDistance);
+            VisitForSeat(owner.GetRoot(), rig.Body.Position, aimed, localId, ref seat, ref bestDistance);
         }
 
         return seat is not null;
@@ -242,8 +258,15 @@ public sealed class VehicleSeatController : ComponentBase
         if (!physics.Raycast(ray, ignoreBody, out var hit) || hit.Body is null)
             return false;
 
-        aimed = root.FindElement(e =>
-            ReferenceEquals(e.GetComponent<PhysicsBodyComponent>()?.Body, hit.Body));
+        // Scope the search to the player's world: the global overload only
+        // searches simulated worlds, so on a remote client (whose world is a
+        // replica) the aimed carrier was never found and seats never opened.
+        var world = root.GetWorldForElement(player);
+        aimed = world is not null
+            ? root.FindElement(world, e =>
+                ReferenceEquals(e.GetComponent<PhysicsBodyComponent>()?.Body, hit.Body))
+            : root.FindElement(e =>
+                ReferenceEquals(e.GetComponent<PhysicsBodyComponent>()?.Body, hit.Body));
         return aimed is not null;
     }
 
@@ -306,10 +329,12 @@ public sealed class VehicleSeatController : ComponentBase
         IWorldElement element,
         Vector3 position,
         IWorldElement? aimed,
+        long localPlayerId,
         ref SeatComponent? best,
         ref float bestDistance)
     {
         if (element.GetComponent<SeatComponent>() is { } seat && !seat.IsOccupied
+            && (seat.OccupantPlayerId == 0 || seat.OccupantPlayerId == localPlayerId)
             && (!RequireAim || SharesCarrier(aimed, seat.Owner)))
         {
             if (!RequireVehicle || FindVehicle(seat) is not null)
@@ -324,7 +349,7 @@ public sealed class VehicleSeatController : ComponentBase
         }
 
         foreach (var child in element.Children)
-            VisitForSeat(child, position, aimed, ref best, ref bestDistance);
+            VisitForSeat(child, position, aimed, localPlayerId, ref best, ref bestDistance);
     }
 
     /// <summary>

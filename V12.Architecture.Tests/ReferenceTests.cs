@@ -288,6 +288,28 @@ public sealed class ReferenceTests
     }
 
     [Fact]
+    public void ElementUid_IsAutoPinnedOnFirstReplication()
+    {
+        // Authored elements usually carry no uid=; delegation needs one, so
+        // first replication pins it on the source element and the DTO carries
+        // the same value to every peer.
+        var door = new Element("Door C");
+        Assert.Equal(Guid.Empty, door.Uid);
+
+        var dto = AncientCompressor.CompressElement(door);
+        Assert.NotNull(dto);
+        Assert.NotEqual(Guid.Empty, dto!.Uid);
+        Assert.Equal(dto.Uid, door.Uid);
+
+        var restored = AncientCompressor.DecompressElement(dto);
+        Assert.NotNull(restored);
+        Assert.Equal(dto.Uid, restored!.Uid);
+
+        var again = AncientCompressor.CompressElement(door);
+        Assert.Equal(dto.Uid, again!.Uid);
+    }
+
+    [Fact]
     public void ComponentNameAndUid_ChangesRaiseDirty()
     {
         var mesh = new MeshComponent();

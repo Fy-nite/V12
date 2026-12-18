@@ -260,6 +260,15 @@ public partial class Main : Node3D
         CSharpScriptHost? scripts = null;
         Assembly? scriptAssembly = null;
 
+        // A Contract (.ct) entry beside the C# sources: discovered up front so
+        // a Contract-only project does not fall through to the precompiled
+        // game assembly below, and started after the world is selected (its
+        // entry typically spawns into GameRoot.SelectedWorld, like a pak).
+        string? contractEntry = null;
+        string? contractName = null;
+        if (hotReload)
+            contractEntry = FindContractEntryScript(gameDir, out contractName);
+
         if (hotReload)
         {
             string mode = System.Environment.GetEnvironmentVariable("V12_MP_MODE") ?? "solo";
@@ -279,6 +288,10 @@ public partial class Main : Node3D
                     GD.PushError("[NovaV2.Host] Live C# compile failed; fix the errors and save to retry.");
                 }
             }
+            else if (contractEntry is not null)
+            {
+                GD.Print($"[NovaV2.Host] --hot-reload: no C# sources; using Contract entry '{contractEntry}'.");
+            }
             else
             {
                 GD.Print("[NovaV2.Host] --hot-reload: no C# sources; using the precompiled assembly.");
@@ -295,6 +308,18 @@ public partial class Main : Node3D
         root.Registry.RegisterOrReplace("AssetResolver", resolver);
 
         string worldFile = Path.Combine(gameDir, worldPath ?? Path.Combine("Scenes", "Main.worldml"));
+        if (worldPath is null && !File.Exists(worldFile))
+        {
+            // Contract projects keep their world under worlds/<name>/world.xml
+            // (vcsdk staging layout) rather than Scenes/Main.worldml. With
+            // exactly one candidate there is nothing to disambiguate.
+            var fallback = FindFallbackWorldFile(gameDir);
+            if (fallback is not null)
+            {
+                GD.Print($"[NovaV2.Host] Default world not found; using '{fallback}'.");
+                worldFile = fallback;
+            }
+        }
         if (!File.Exists(worldFile))
         {
             GD.PushError($"[NovaV2.Host] world file not found: {worldFile}");
@@ -310,13 +335,118 @@ public partial class Main : Node3D
         root.Worlds.Add(world);
         root.SelectWorld(world);
 
+        var contractGamepacks = new List<ContractGamepack>();
+        if (hotReload && contractEntry is not null)
+        {
+            var gamepack = new ContractGamepack(contractEntry, contractName);
+            try
+            {
+                gamepack.Initialize();
+                gamepack.OnStart();
+            }
+            catch (Exception ex)
+            {
+                // A first-load compile failure still leaves the watcher and
+                // tick registration in place (see ContractGamepack.OnStart),
+                // so fixing the script and saving retries live.
+                GD.PushError($"[NovaV2.Host] Contract entry failed to start: {ex.Message} Fix the script and save to retry.");
+            }
+
+            if (gamepack.Host is not null)
+            {
+                root.Gamepaks.Add(gamepack);
+                contractGamepacks.Add(gamepack);
+            }
+        }
+
         if (hotReload)
         {
-            var hot = new NovaV2HotReloadService(root, world, worldFile, scripts, scriptAssembly);
+            var hot = new NovaV2HotReloadService(root, world, worldFile, scripts, scriptAssembly,
+                contractGamepacks: contractGamepacks);
             hot.Start();
         }
 
         GD.Print($"[NovaV2.Host] Loaded '{Path.GetFileName(worldFile)}' from {gameDir}");
+    }
+
+    /// <summary>
+    /// Finds the project's Contract entry script for <c>--game --hot-reload</c>:
+    /// the <c>Main</c> of a <c>contract.ctproj</c> at the project root when it
+    /// declares one, else a conventional <c>scripts/main.ct</c>, else the only
+    /// <c>.ct</c> file directly under <c>scripts/</c>. Returns null when the
+    /// project has no Contract entry (a C#-only project).
+    /// </summary>
+    private static string? FindContractEntryScript(string gameDir, out string? gamepackName)
+    {
+        gamepackName = null;
+
+        string projectFile = Path.Combine(gameDir, "contract.ctproj");
+        if (File.Exists(projectFile))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(projectFile));
+                string? main = null;
+                foreach (var property in doc.RootElement.EnumerateObject())
+                {
+                    if (string.Equals(property.Name, "Name", StringComparison.OrdinalIgnoreCase)
+                        && property.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                        gamepackName = property.Value.GetString();
+                    else if (string.Equals(property.Name, "Main", StringComparison.OrdinalIgnoreCase)
+                        && property.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                        main = property.Value.GetString();
+                }
+
+                if (!string.IsNullOrWhiteSpace(main))
+                {
+                    string entry = Path.GetFullPath(Path.Combine(
+                        gameDir, main.Replace('/', Path.DirectorySeparatorChar)));
+                    if (File.Exists(entry))
+                        return entry;
+
+                    GD.PushWarning($"[NovaV2.Host] contract.ctproj Main '{main}' not found under '{gameDir}'.");
+                    return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning($"[NovaV2.Host] Could not read '{projectFile}': {ex.Message}");
+            }
+        }
+
+        string scriptsDir = Path.Combine(gameDir, "scripts");
+        if (!Directory.Exists(scriptsDir))
+            return null;
+
+        var scripts = Directory.GetFiles(scriptsDir, "*.ct")
+            .OrderByDescending(path => string.Equals(
+                Path.GetFileName(path), "main.ct", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (scripts.Count == 0)
+            return null;
+        if (scripts.Count > 1
+            && !string.Equals(Path.GetFileName(scripts[0]), "main.ct", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        return scripts[0];
+    }
+
+    /// <summary>
+    /// The single world file under <c>worlds/</c> (recursive <c>*.worldml</c> /
+    /// <c>*.xml</c>), or null when there are none or several. Used only as the
+    /// <c>--game</c> default when <c>Scenes/Main.worldml</c> is absent and no
+    /// <c>--world</c> was given.
+    /// </summary>
+    private static string? FindFallbackWorldFile(string gameDir)
+    {
+        string worldsDir = Path.Combine(gameDir, "worlds");
+        if (!Directory.Exists(worldsDir))
+            return null;
+
+        var candidates = Directory.GetFiles(worldsDir, "*.worldml", SearchOption.AllDirectories)
+            .Concat(Directory.GetFiles(worldsDir, "*.xml", SearchOption.AllDirectories))
+            .ToList();
+        return candidates.Count == 1 ? candidates[0] : null;
     }
 
     /// <summary>

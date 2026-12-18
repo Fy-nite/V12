@@ -265,6 +265,43 @@ public sealed class VehicleTests
     }
 
     [Fact]
+    public void SeatController_RefusesSeatOccupiedByAnotherPlayer()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("SeatOccupancyWorld");
+        root.Initialize();
+        root.SelectWorld(world);
+        root.FindWorldSession(world)!.LocalPlayerId = 42;
+
+        var car = world.SpawnVehicle(VehiclePreset.Sedan, Vector3.Zero);
+
+        var player = new Element("PlayerBody");
+        player.LocalTransform = new TRS(car.Seat.SeatPosition + new Vector3(0f, 0f, 1.5f));
+        world.AddElement(player);
+
+        var rig = new PlayerRigComponent { Walk = true };
+        player.AddComponent(rig);
+
+        var controller = new VehicleSeatController { Reach = 6f };
+        player.AddComponent(controller);
+
+        // Another player's replicated occupancy blocks both entry paths.
+        car.Seat.OccupantPlayerId = 999;
+        Assert.False(controller.TryEnter(car.Seat));
+        Assert.False(controller.TryEnterNearest());
+        Assert.False(car.Seat.IsOccupied);
+
+        // Free again: entry stamps our id, exit clears it.
+        car.Seat.OccupantPlayerId = 0;
+        Assert.True(controller.TryEnterNearest());
+        Assert.True(car.Seat.IsOccupied);
+        Assert.Equal(42, car.Seat.OccupantPlayerId);
+
+        Assert.True(controller.ExitCurrent());
+        Assert.Equal(0, car.Seat.OccupantPlayerId);
+    }
+
+    [Fact]
     public void SeatController_RequireAim_OnlyEntersTheCarUnderTheCrosshair()
     {
         var root = new GameRoot();

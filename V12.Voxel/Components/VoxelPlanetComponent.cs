@@ -8,6 +8,7 @@ using V12.Core.Core.Interfaces;
 using V12.Core.Interfaces;
 using V12.Core.Interfaces.Renderer;
 using V12.Core.UI;
+using MongoDB.Bson.Serialization.Attributes;
 namespace V12.Voxel.Components;
 
 /// <summary>
@@ -40,6 +41,16 @@ namespace V12.Voxel.Components;
 [ComponentEntry("VOXEL", "Voxel Planet", SortOrder = 10, Icon = "globe")]
 public sealed class VoxelPlanetComponent : ComponentBase
 {
+    private static readonly string? DebugSelectionValue =
+        Environment.GetEnvironmentVariable("V12_VOXEL_DEBUG");
+
+    private static bool DebugSelection => DebugSelectionValue is "1" or "2";
+
+    /// <summary><c>V12_VOXEL_DEBUG=2</c> logs every selection pass instead of every ~2 s.</summary>
+    private static bool DebugSelectionVerbose => DebugSelectionValue == "2";
+
+    private float _debugSelectionTimer;
+
     private const double RemeshBudgetMilliseconds = 4.0;
     private const double StreamBudgetMilliseconds = 3.0;
     private const int MaxAncestorWalk = 24;
@@ -147,6 +158,12 @@ public sealed class VoxelPlanetComponent : ComponentBase
     public bool SurfaceMatchRadius { get; set; }
 
     /// <summary>The loaded baked surface, or null while the planet is procedural.</summary>
+    /// <remarks>Runtime state rebuilt from <see cref="SurfaceMapPath"/> on every
+    /// peer. Never serialized: without this, replication BSON-writes the baked
+    /// <see cref="PlanetSdf"/> (all six face maps) under an interface
+    /// discriminator no client can resolve, the component fails to deserialize
+    /// there, and the planet never appears on clients.</remarks>
+    [BsonIgnore]
     public IPlanetSurface? Surface { get; private set; }
 
     /// <summary>Metres of crust included in the surface band.</summary>
@@ -233,6 +250,9 @@ public sealed class VoxelPlanetComponent : ComponentBase
     public int MesherThreads { get; set; }
 
     /// <summary>Live planet data. Null until the first fixed step after attach.</summary>
+    /// <remarks>Runtime state rebuilt from this component's settings on every
+    /// peer; not serialized (see <see cref="Surface"/>).</remarks>
+    [BsonIgnore]
     public VoxelTerrain? Terrain => _terrain;
 
     public bool IsBuilt => _built;
@@ -863,12 +883,42 @@ public sealed class VoxelPlanetComponent : ComponentBase
         foreach (VoxelChunkKey key in _selection)
             _selected.Add(key);
 
+        if (DebugSelection)
+            LogSelectionDebug();
+
         EnqueueCreates();
         EnqueueDestroys();
 
         _previousSelection.Clear();
         foreach (VoxelChunkKey key in _selected)
             _previousSelection.Add(key);
+    }
+
+    /// <summary>Periodic per-level selection dump (<c>V12_VOXEL_DEBUG=1</c>):
+    /// proves where the viewpoint resolved and whether level 0 was selected.</summary>
+    private void LogSelectionDebug()
+    {
+        if (!DebugSelectionVerbose && ++_debugSelectionTimer < 13)
+            return;
+        _debugSelectionTimer = 0;
+
+        var counts = new int[8];
+        foreach (VoxelChunkKey key in _selection)
+        {
+            if (key.Level is >= 0 and < 8)
+                counts[key.Level]++;
+        }
+
+        string source = _viewCamera is not null ? $"camera:{_viewCamera.Name}"
+            : _viewAnchor is not null ? $"anchor:{_viewAnchor.Name}"
+            : "fallback";
+
+        GameRoot.Log?.Information(
+            "[Voxel] selection src={Source} viewpoint=({X:F1},{Y:F1},{Z:F1}) detail={Detail:F1} " +
+            "L0={L0} L1={L1} L2={L2} L3={L3} L4={L4} L5+={L5} total={Total} loaded={Loaded}",
+            source, _viewpoint.X, _viewpoint.Y, _viewpoint.Z, DetailDistance,
+            counts[0], counts[1], counts[2], counts[3], counts[4],
+            counts[5] + counts[6] + counts[7], _selection.Count, _meshes.Count);
     }
 
     private void EnqueueCreates()

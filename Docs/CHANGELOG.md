@@ -5,6 +5,73 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### Built paks ship compiled code only: single .orbt bundle + precompiled C# components
+
+- `vcsdk build` for Contract projects now stages a clean copy of the game
+  (no `.ct`/`.cs` sources, no `.purr` packages), drops the single
+  `ccl build` bundle in as `scripts/main.orbt`, and precompiles
+  `scripts/**/*.cs` components into `paks/V12CSharp_<project>.dll`. The pak
+  manifest lists the bundle as its only script, so the loader registers it
+  as an `ObjektRTGamepak` (`IV12Gamepak`) and runs it with no host-side
+  recompile — a built game no longer depends on the renderer's embedded
+  Contract compiler matching the SDK's. Source-mode packing remains the
+  fallback for library projects, explicit manifests, and standalone SDK
+  builds. This also fixes built paks silently shipping the ~15 MB facade
+  package from `.purr/` (a test game dropped from 16 MB to ~260 KB).
+  The staging step reports the bundle entry `FindEntry` will run and warns
+  when a bundle carries more than one `Main` type (only the first runs).
+  Component contracts declared in the same script (`Contract X:
+  ComponentBase`) register into `ContractComponentRegistry` when the bundle
+  (or a source gamepak) loads, so they stay attachable in built paks; the
+  gamepak entry contract itself is not registered as a component. Bundles
+  can also use the .NET lifecycle shape: a contract implementing
+  `IV12Gamepack` (or declaring both `Initialize`/`OnStart` hooks) is driven
+  phase-by-phase like a C# gamepak on one allocated instance, with
+  `on_awake` accepted as the Initialize alias; static `Main` remains the
+  fallback for plain exe bundles. `Type=lib` projects ship their bundle the
+  same way when it carries such an entry. A bundle with no entry at all now
+  warns at load instead of reporting a silent successful start.
+- `V12PakBuilder` manifest discovery now prefers compiled scripts
+  (`*.orbt`/`*.oil`/`*.oir`) over same-stem `.ct` sources so a directory
+  carrying both registers the bundle once, and no longer packs `.purr/`.
+- Contract-side fixes that the bundle path exposed (see the Contract
+  submodule changelog): type-rooted instance access
+  (`GameRoot.SelectedWorld.AddElement(...)`) now lowers through the static
+  `Instance` hop instead of a nonexistent local; ClrImport static
+  property reads dispatch through the native resolver (which gained a
+  static property/field fallback); compiled-facade reconstruction handles
+  the tokenized `@Type`/`=`/value attribute encoding (it previously read
+  `"="` as the CLR type name, corrupting every facade call, e.g.
+  `call =..ctor`); the static linker's pool compaction remaps instruction
+  operands; and `CallMethod` prefers a loaded module's method over the
+  native chain so a host assembly's `Program.Main` can no longer hijack a
+  bundle's entry point. `CSharpScriptCompiler` now honours its explicit
+  reference assemblies (the parameter was ignored), which build-time
+  component compilation relies on. Safe-access (`?.`) on ClrImport facade
+  fields now dispatches through the native resolver instead of emitting an
+  unresolvable `ldfld` (game scripts fetching the registered `UIBuilder`
+  via `Registry.Get("UIBuilder")?.ServiceInstance` failed to load), and
+  `as` casts to ClrImport types pass the external object through instead
+  of yielding the interpreter's `isinst` 0/1 flag.
+- Source-mode Contract gamepaks now hot-reload: `ContractGamepack` watches
+  its `.ct` file (on by default, `watch: false` to disable — the
+  `CSharpGamepack` analogue) and the per-frame tick pumps
+  `ContractHotReloader`, so saving a script recompiles and re-runs its
+  entry on the game thread (a broken save keeps the previous module).
+  `IV12GamepackLifecycle.OnStop` disposes the watcher. Only the path the
+  gamepak was loaded from is watched — built paks ship compiled `.orbt`
+  bundles and are unaffected. A script that fails its first load still
+  gets its watcher + tick before the failure is rethrown, so fixing and
+  saving retries live. Regression checks in `V12.Bindings.Tests`.
+- NovaV2 `--game --hot-reload` now drives Contract projects: the host
+  discovers the entry script (`contract.ctproj` `Main`, else
+  `scripts/main.ct`, else the only `.ct` under `scripts/`) and starts it
+  as a watched `ContractGamepack` after the world is selected. With no
+  `<game>/Scenes/Main.worldml` and no `--world`, a single world file under
+  `worlds/` is used instead. The hot-reload service tracks the entry
+  gamepacks and stops their watchers on dispose; C# recompiles/world
+  rebuilds do not re-run the Contract entry.
+
 ### Bindings move to the monorepo root; `ccl bindgen` facades for all of V12
 
 - `V12.Bindings` (and `V12.Bindings.Tests`) moved out of the `V12.Basic`

@@ -18,6 +18,14 @@ namespace NovaV2.Hosting;
 /// are resolved through <see cref="ComponentTypeResolver"/> so a reloaded type
 /// wins over the previous generation still present in the AppDomain.
 ///
+/// Contract (<c>.ct</c>) entry gamepaks passed in <paramref name="contractGamepacks"/>
+/// are not pumped here: each <see cref="ContractGamepack"/> watches its own
+/// source file and reloads in place off its tick service (despawn + re-run,
+/// no world rebuild). This service only tracks them so <see cref="Dispose"/>
+/// stops their watchers. Note a world rebuild (C# reload or world save)
+/// does not re-run a Contract entry — elements it spawned into the replaced
+/// tree are gone until the next <c>.ct</c> save.
+///
 /// This is a scene reload, not an in-place patch: old components receive
 /// <c>OnDetach</c>, the world tree is replaced, and local-only player/XR rigs
 /// are recreated from the scene file. That resets a live network session, so
@@ -29,6 +37,7 @@ public sealed class NovaV2HotReloadService : IGameService, IDisposable
     private readonly World _world;
     private readonly string _worldPath;
     private readonly CSharpScriptHost? _scripts;
+    private readonly IReadOnlyList<ContractGamepack> _contractGamepacks;
     private readonly int _debounceMs;
 
     private Assembly? _scriptAssembly;
@@ -43,12 +52,14 @@ public sealed class NovaV2HotReloadService : IGameService, IDisposable
         string worldPath,
         CSharpScriptHost? scripts,
         Assembly? initialScriptAssembly,
-        int debounceMs = 200)
+        int debounceMs = 200,
+        IReadOnlyList<ContractGamepack>? contractGamepacks = null)
     {
         _root = root ?? throw new ArgumentNullException(nameof(root));
         _world = world ?? throw new ArgumentNullException(nameof(world));
         _worldPath = Path.GetFullPath(worldPath);
         _scripts = scripts;
+        _contractGamepacks = contractGamepacks ?? Array.Empty<ContractGamepack>();
         _scriptAssembly = initialScriptAssembly;
         _debounceMs = Math.Max(0, debounceMs);
         _lastWorldWriteUtc = GetWriteTime();
@@ -64,15 +75,22 @@ public sealed class NovaV2HotReloadService : IGameService, IDisposable
     public string? ScriptDirectory => _scripts?.SourceDirectory;
     public Assembly? ScriptAssembly => _scriptAssembly;
 
+    /// <summary>Contract entry gamepaks started for this project (self-watching; see class remarks).</summary>
+    public IReadOnlyList<ContractGamepack> ContractGamepacks => _contractGamepacks;
+
     /// <summary>Call once after the initial world parse and after registering the service.</summary>
     public void Start()
     {
         _root.Registry.RegisterOrReplace("NovaV2HotReload", this);
         _scripts?.Watch();
         GameRoot.Log.Information(
-            "[HotReload] Watching '{World}'{Scripts}",
+            "[HotReload] Watching '{World}'{Scripts}{Contract}",
             _worldPath,
-            _scripts is null ? "" : $" and C# sources in '{_scripts.SourceDirectory}'");
+            _scripts is null ? "" : $" and C# sources in '{_scripts.SourceDirectory}'",
+            _contractGamepacks.Count == 0
+                ? ""
+                : " and Contract entr" + (_contractGamepacks.Count == 1 ? "y" : "ies") +
+                  " " + string.Join(", ", _contractGamepacks.Select(g => $"'{g.ScriptPath}'")));
     }
 
     void IGameService.Initialize(GameRoot g) { }
@@ -184,6 +202,13 @@ public sealed class NovaV2HotReloadService : IGameService, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+
+        foreach (var gamepack in _contractGamepacks)
+        {
+            if (gamepack is V12.IV12GamepackLifecycle lifecycle)
+                lifecycle.OnStop();
+        }
+
         _scripts?.Dispose();
     }
 }
