@@ -44,6 +44,7 @@
     <ProjectReference Include="..\V12-Samples\SpaceFlight\SpaceFlight.csproj" />
     <ProjectReference Include="..\V12-Samples\AtmospherePlanets\AtmospherePlanets.csproj" />
     <ProjectReference Include="..\V12-Samples\VehicleDemo\VehicleDemo.csproj" />
+    <ProjectReference Include="..\V12-Samples\TrainDemo\TrainDemo.csproj" />
     <ProjectReference Include="..\V12-Samples\XRWhiteboard\XRWhiteboard.csproj" />
     <ProjectReference Include="..\V12-Samples\ToolTest\ToolTest.csproj" />
     <ProjectReference Include="..\tools\PrefabBaker\PrefabBaker.csproj" />

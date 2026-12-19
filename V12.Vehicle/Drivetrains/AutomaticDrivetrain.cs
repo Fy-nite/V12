@@ -56,8 +56,10 @@ public sealed class AutomaticDrivetrain : IVehicleDrivetrain
         float radius = MathF.Max(0.05f, wheelRadius);
 
         // Hold near a stop and press brake to back up. A moving car still brakes.
+        // A parked car with the handbrake on (the empty-vehicle gate) stays in
+        // brake mode instead of being mapped into reverse.
         bool reverse = forwardSpeed < -0.2f ||
-                       (intent.Brake > 0.05f && forwardSpeed < 0.6f && intent.Throttle < 0.1f);
+                       (intent.Brake > 0.05f && !intent.Handbrake && forwardSpeed < 0.6f && intent.Throttle < 0.1f);
 
         float targetThrottle = reverse ? intent.Brake : intent.Throttle;
         float targetBrake = reverse ? intent.Throttle : intent.Brake;

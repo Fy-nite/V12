@@ -666,6 +666,62 @@ public sealed class VehicleTests
         Assert.False(seat.IsOccupied);
     }
 
+    [Fact]
+    public void ParkedCar_WithBrakesOn_HoldsOnASlope()
+    {
+        using var service = CreateService();
+        var backend = (IPhysicsBackend)service;
+
+        var slope = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 15f * MathF.PI / 180f);
+        Vector3 normal = Vector3.Transform(Vector3.UnitY, slope);
+
+        // A 240 m slab tilted 15 degrees with its top face through the origin.
+        backend.CreateBody(new PhysicsBodyDesc(
+            -normal * 0.5f,
+            slope,
+            MeshShape.Box,
+            new Vector3(240f, 1f, 240f),
+            mass: 1f,
+            type: PhysicsBodyType.Kinematic,
+            gravityScale: 0f,
+            canSleep: false));
+
+        IPhysicsBody body = backend.CreateBody(new PhysicsBodyDesc(
+            normal * 2.2f,
+            slope,
+            MeshShape.Box,
+            ChassisSize,
+            mass: 1350f,
+            type: PhysicsBodyType.Dynamic,
+            gravityScale: 1f,
+            canSleep: false));
+        var dynamics = CreateSedanDynamics();
+
+        var parked = new VehicleIntent { Brake = 1f, Handbrake = true };
+        for (int i = 0; i < 300; i++)
+        {
+            dynamics.Step(backend, body, null, parked, 1f / 60f);
+            service.Step(1f / 60f);
+        }
+
+        int grounded = dynamics.Wheels.Count(wheel => wheel.Grounded);
+        Assert.True(grounded == 4, $"car never settled on the slope: {grounded}/4 wheels down");
+        Vector3 settled = body.Position;
+        float speedAtRest = dynamics.ForwardSpeed;
+
+        for (int i = 0; i < 240; i++)
+        {
+            dynamics.Step(backend, body, null, parked, 1f / 60f);
+            service.Step(1f / 60f);
+        }
+
+        float moved = Vector3.Distance(settled, body.Position);
+        Assert.True(moved < 0.3f,
+            $"parked car slid down the slope by {moved:F2} m (speed {speedAtRest:F2} -> {dynamics.ForwardSpeed:F2} m/s)");
+        Assert.True(MathF.Abs(dynamics.ForwardSpeed) < 0.2f,
+            $"parked car kept rolling: {dynamics.ForwardSpeed:F2} m/s");
+    }
+
     private static PhysicsService CreateService()
     {
         var service = new PhysicsService

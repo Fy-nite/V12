@@ -10,6 +10,7 @@ using V12.Basic.Components;
 using V12.Basic.Player;
 using V12.Components;
 using V12.Core;
+using V12.Core.Core.Interfaces;
 using V12.Core.GamePak;
 using V12.Core.Input;
 using V12.Core.Interfaces;
@@ -64,6 +65,11 @@ public sealed class NovaV2Runtime : IDisposable
 
     private V12Host? _pakHost;
     private World? _cameraWorld;
+    private IWorldElement? _fallbackCamera;
+    private World? _fallbackWorld;
+    private bool _cameraHandled;
+    private int _cameraWaitTicks;
+    private int _cameraCheckTicks;
     private long _tickCount;
     private long _fpsWindowStart = Stopwatch.GetTimestamp();
     private bool _fpsPrimed;
@@ -357,6 +363,15 @@ public sealed class NovaV2Runtime : IDisposable
     public void Tick(float deltaTime)
     {
         ThrowIfDisposed();
+
+        // Re-check the fallback camera periodically: a bootstrap-built scene
+        // (player rig and camera added on the first fixed tick, after startup)
+        // must be able to reclaim the view from the host's fallback camera.
+        if (++_cameraCheckTicks >= 15)
+        {
+            _cameraCheckTicks = 0;
+            EnsureWorldCamera();
+        }
 
         SyncViewportSize();
 
@@ -942,24 +957,65 @@ public sealed class NovaV2Runtime : IDisposable
     /// with no explicit camera can bind the one that happens to come first in
     /// scene order instead of the player's. Leave those worlds alone and let
     /// the game author the camera it means.
+    ///
+    /// Bootstrap-built scenes break the "already present at startup" check:
+    /// their world contains only a bootstrap element when this runs, the
+    /// fallback is added, and the scene's own camera appears a tick later -
+    /// leaving the fallback current and the player view dead. So the fallback
+    /// is only added after a short grace period (about 15 frames, long enough
+    /// for a first-tick bootstrap build), and it is withdrawn as soon as the
+    /// world supplies its own view (a player rig or any other camera).
+    /// <see cref="Tick"/> re-checks periodically; see <see cref="_fallbackCamera"/>.
     /// </summary>
     private void EnsureWorldCamera()
     {
         var world = _root.SelectedWorld;
         if (world == null) return;
-        if (ReferenceEquals(world, _cameraWorld)) return;
-        _cameraWorld = world;
+
+        if (!ReferenceEquals(world, _cameraWorld))
+        {
+            RemoveFallbackCamera();
+            _cameraWorld = world;
+            _cameraHandled = false;
+            _cameraWaitTicks = 0;
+        }
+
+        if (_fallbackCamera is not null)
+        {
+            if (OwningGameplayView(world) || HasCameraOtherThan(world, _fallbackCamera))
+            {
+                GD.Print(
+                    $"[NovaV2] Removing fallback camera; world '{world.WorldName}' now provides its own view.");
+                RemoveFallbackCamera();
+                _cameraHandled = true;
+            }
+
+            return;
+        }
+
+        if (_cameraHandled)
+            return;
 
         if (world.FindElementWithComponentRecursive<CameraComponent>() != null)
+        {
+            _cameraHandled = true;
             return;
+        }
 
         if (OwningGameplayView(world))
         {
             GD.PushWarning(
                 $"[NovaV2] World '{world.WorldName}' has no camera but owns a player view; " +
                 "not adding a fallback camera. Author a CameraComponent for the player.");
+            _cameraHandled = true;
             return;
         }
+
+        // Grace period for scenes built by a bootstrap component on the first
+        // fixed tick: their player rig and camera appear a few frames after
+        // startup, after this check would otherwise have added the fallback.
+        if (++_cameraWaitTicks < 2)
+            return;
 
         var camera = new Element("GameCamera");
         camera.SetPosition(0f, 2f, 6f);
@@ -973,9 +1029,57 @@ public sealed class NovaV2Runtime : IDisposable
             FarClip = 500f,
         });
         world.AddElement(camera);
+        _fallbackCamera = camera;
+        _fallbackWorld = world;
 
         GD.PushWarning(
             $"[NovaV2] World '{world.WorldName}' has no camera; added a default view camera.");
+    }
+
+    private void RemoveFallbackCamera()
+    {
+        if (_fallbackCamera is not null && _fallbackWorld is not null)
+        {
+            try
+            {
+                _fallbackWorld.RemoveElement(_fallbackCamera);
+            }
+            catch
+            {
+                // The world may already be mid-teardown; nothing to clean up.
+            }
+        }
+
+        _fallbackCamera = null;
+        _fallbackWorld = null;
+    }
+
+    private static bool HasCameraOtherThan(World world, IWorldElement fallback)
+    {
+        foreach (var root in world.Root)
+        {
+            if (HasCameraOtherThan(root, fallback))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasCameraOtherThan(IWorldElement element, IWorldElement fallback)
+    {
+        if (!ReferenceEquals(element, fallback)
+            && element.GetComponent<CameraComponent>() is not null)
+        {
+            return true;
+        }
+
+        foreach (var child in element.Children)
+        {
+            if (HasCameraOtherThan(child, fallback))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>

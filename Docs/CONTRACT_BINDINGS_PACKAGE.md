@@ -189,6 +189,35 @@ The current CLI packs a raw bindings-only package at version `1.0.0` and has no
 `--version` flag for that form. That is fine for a dev artifact: consumers care
 about the assembly identity, not the package version.
 
+## 4b. NuGet alternative: `Finite.V12.All` from the local feed
+
+Instead of installing the `.coi` archives, a project can consume the same
+assemblies through Contract's NuGet support. `tools/pack-purr.ps1` /
+`vcsdk sync` publish `Finite.V12.*` (including the dependency-only
+`Finite.V12.All` metapackage) to `$(PURR_HOME)/packages`, which `ccl restore`
+now reads alongside `nuget.config` local sources and the local NuGet caches:
+
+```json
+{
+  "Name": "MyGame",
+  "Type": "exe",
+  "Main": "scripts/Main.ct",
+  "Output": "bin",
+  "LinkAssemblies": ["V12", "V12.Basic"],
+  "NuGetDependencies": [
+    { "Name": "Finite.V12.All", "Version": "1.0.0" }
+  ]
+}
+```
+
+`ccl build` / `vcsdk build` auto-restore the full transitive graph into
+`.purr/nuget/`, register `[ClassBinding]` modules from `V12.Bindings.dll`,
+resolve `<ClrImport>` types/`Path:` names, and resolve `LinkAssemblies` /
+`<AssemblyRef>` simple names from the restored DLLs. No `ccl install` and no
+hand-staged `bin/`/`obj/` copies of `V12*.dll` are required, and a deleted
+`.purr/nuget` tree is repaired automatically on the next build. The
+`.coi` path above remains available for compiled facade modules.
+
 ## 5. Using it
 
 After `ccl install`, no import and no flag are needed:

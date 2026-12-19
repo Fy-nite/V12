@@ -89,6 +89,7 @@
     <Project Path="V12-Samples/SpaceFlight/SpaceFlight.csproj" />
     <Project Path="V12-Samples/UiShowcase/UiShowcase.csproj" />
     <Project Path="V12-Samples/VehicleDemo/VehicleDemo.csproj" />
+    <Project Path="V12-Samples/TrainDemo/TrainDemo.csproj" />
     <Project Path="V12-Samples/VoxelPlanet/VoxelPlanet.csproj" />
     <Project Path="V12-Samples/XRWhiteboard/XRWhiteboard.csproj" />
     <Project Path="V12-Samples/ToolTest/ToolTest.csproj" />

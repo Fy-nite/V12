@@ -5,6 +5,108 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### Generic rail vehicles: dynamic carriages, derailing, couplings, drivable trains
+
+- Added `V12.Vehicle.Rail` (inside `V12.Vehicle`) as a generic guided-vehicle
+  layer, not train-specific: trains, trams, monorails, ski lifts and coasters
+  all use the same rail and carrier components. New docs: `Docs/RAIL.md`.
+- `RailPath` compiles cubic Bezier and straight segments into an
+  arc-length-parameterised curve with `Sample(s)` frames (position, tangent,
+  right, up, curvature, authored roll) and `Project(point, hint)` nearest-point
+  queries with a hint window for self-crossing tracks.
+- `RailTrackComponent` + `RailPointComponent`: track from ordered child points
+  with `TangentIn`/`TangentOut` handles and `RollDegrees`; editing a point
+  rebuilds the path and bumps `Version`. `Closed` loops and `Gauge` are
+  supported. `RailTrackRenderComponent` sweeps two rails (or a single beam)
+  plus optional sleepers into a `MeshComponent` (`Shape = Custom`) and
+  regenerates the mesh when the track changes, so rails can be reshaped live.
+- `RailCarrierComponent` + `RailGuideDynamics`: every carriage is a normal
+  dynamic body guided by per-wheelset rail-side normal springs (with preload),
+  a lateral flange spring and an explicit roll servo for single-beam guides
+  (`Gauge = 0`). Lateral force is capped at `DerailRatio × wheelset load`;
+  exceeding it (or the upstop `MaxDownForce`) derails the carrier
+  (`LateralForce` / `LostContact` / `Scripted`) and leaves it as an ordinary
+  falling rigid body. `PlaceOnTrack`, `Rerail`, `RerailAll`, `Derail` and the
+  `Derailed`/`Rerailled` events drive recovery. Placement uses two-point chord
+  alignment so long cars sit on curves without spawning preloaded.
+- `RailMotorComponent`: drivable motor reusing `IVehicleInputSource` /
+  `VehicleIntent`, capped by motor power and wheel/rail adhesion, with
+  brake-at-stop reverse, static hold on grades, and an empty-driver parking
+  brake that no longer maps into reverse. Exposes throttle/brake/reversing and
+  carrier telemetry for cab dashboards.
+- `RailCouplerComponent` + `RailConsistComponent`: ball-socket couplers between
+  carriages at rail height with force cap and break distance (a derailed
+  carriage tears its coupling off past the limit); consist grouping for
+  telemetry and re-railing. `SpawnTrain` relaxes coupled spawn poses so anchors
+  start coincident.
+- `RailBuilder` + `RailCarriagePreset`: `SpawnRailLoop`, `SpawnRailTrack`,
+  `SpawnCarriage`, `SpawnTrain`, and `Loco` / `Coach` / `Tram` presets. Tests
+  cover path sampling/projection, live rebuild, guidance, adhesion-capped
+  traction, braking, curve holding, high-speed derailing, single-beam roll,
+  and a built coupled consist driving around a loop.
+- Added `V12-Samples/TrainDemo`: a dusk station beside a 32-point elevated wavy
+  loop with trestle pillars, a platform the player spawns on in reach of the
+  cab, a coupled locomotive + two coaches driven with the standard seat and
+  intent pipeline, a telemetry HUD and a `T` station reset. Supporting API for
+  resets: `RailCarriageInstance.HomeDistance`, `RailCouplerComponent.ResetLink()`
+  and public `RailBuilder.RelaxCoupledPoses(...)` (moves bodies and elements so
+  re-placed carriages do not start with preloaded couplers).
+
+### NovaV2 host fallback camera no longer steals bootstrap-built scenes
+
+- `NovaV2Runtime.EnsureWorldCamera` now gives bootstrap-built worlds a short
+  grace period and withdraws its fallback `GameCamera` as soon as the world
+  supplies its own view (a player rig or any other camera). Previously the
+  fallback was added at startup when the loaded world still contained only a
+  bootstrap element; when the scene's own `IsCurrent` camera appeared a tick
+  later there were two current cameras, `PlayerViewRigComponent` correctly
+  yielded to the host camera, and the static fallback framing at the origin
+  won the screen (mouse look appeared dead) - the same bug class as the
+  earlier `AutoMainView` removal. `Tick` re-checks every 15 frames.
+- `TrainDemo` also releases any host `GameCamera` fallback before building
+  its player, so the demo is correct even against a stale host binary.
+
+### Parked cars hold on slopes; empty braked cars no longer map into reverse
+
+- `VehicleDynamics` now applies a static hold at near-zero contact speed: a
+  grounded wheel cancels its share of the gravity component along the contact
+  plane, using brake/handbrake capacity for the along-forward part and static
+  tire grip for the sideways part. A braked car stays put on a 15-20 degree
+  slope instead of creeping downhill, and still slides if friction or brake
+  force cannot hold it.
+- `AutomaticDrivetrain` no longer engages reverse from the brake-at-stop
+  mapping while the handbrake is held. The empty-vehicle brake gate sets both
+  brake and handbrake, so an unmanned parked car now brakes instead of being
+  mapped into reverse.
+
+### Contract NuGet dependencies work against local Purr feeds (`Finite.V12.All`)
+
+- Contract projects can reference the dependency-only `Finite.V12.All`
+  metapackage through `NuGetDependencies` instead of installing `.coi`
+  packages or staging `V12*.dll` under `bin/`/`obj/`. `ccl restore` now looks
+  in `$(PURR_HOME)/packages` (where `vcsdk sync` publishes `Finite.V12.*`),
+  local `nuget.config` directory sources and the local NuGet caches before
+  falling back to nuget.org, resolves metapackage/transitive dependencies
+  from each `.nuspec`, and extracts `lib/`, `ref/` and `runtimes/`.
+- Restored assemblies are wired into compilation (`[ClassBinding]` modules,
+  `<ClrImport>` types and `Path:` names, `LinkAssemblies`/`<AssemblyRef>`
+  simple names) for both `ccl` and the language server. `ccl build` /
+  `ccl check` / `ccl pack` auto-restore whenever `.purr/nuget/restore.lock.json`
+  is missing/stale or any package file has disappeared, and restore failures
+  abort with clear errors instead of cascading compiler explosions. See
+  `Contract/docs/ctproj.md` and `Docs/CONTRACT_BINDINGS_PACKAGE.md` §4b.
+- `vcsdk new contract` and `templates/mygame` now scaffold a `contract.ctproj`
+  referencing `Finite.V12.All` (version read from `~/.purr/sdk/V12.props`
+  when available) with `LinkAssemblies: ["V12", "V12.Basic"]`; the scaffold
+  uses `V12.Log.Info` instead of the undefined bare `Log`. Fresh projects
+  build after `vcsdk sync` with no `ccl install` step.
+- Contract-side compiler fixes included: compiled facade modules preserve
+  instance methods on field-less CLR types (and stale facade packages no
+  longer produce cascading validation errors), `<ClrImport Path: "X.dll">`
+  resolves from the project's reference assemblies when not next to the
+  script, and runtime CLR-import registration falls back to already-loaded
+  assemblies.
+
 ### Built paks ship compiled code only: single .orbt bundle + precompiled C# components
 
 - `vcsdk build` for Contract projects now stages a clean copy of the game

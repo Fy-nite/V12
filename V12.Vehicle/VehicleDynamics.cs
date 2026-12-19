@@ -259,7 +259,8 @@ public sealed class VehicleDynamics
                     forward,
                     up,
                     position,
-                    brakeShare);
+                    brakeShare,
+                    physics.Gravity);
             }
             else
             {
@@ -340,7 +341,8 @@ public sealed class VehicleDynamics
         Vector3 forward,
         Vector3 up,
         Vector3 position,
-        float brakeShare)
+        float brakeShare,
+        Vector3 gravity)
     {
         Vector3 normal = state.ContactNormal;
         if (normal.LengthSquared() < 1e-5f)
@@ -379,6 +381,32 @@ public sealed class VehicleDynamics
             lateralCap *= Math.Clamp(setup.Tire.HandbrakeGripScale, 0f, 1f);
 
         float lateralForce = -Math.Clamp(lateral / peakSlip, -1f, 1f) * lateralCap;
+
+        // Static hold: a wheel that is effectively at rest cancels its share of
+        // the gravity component along the contact plane instead of letting the
+        // car creep down a slope. The along-forward part needs brake (or
+        // handbrake) capacity; the sideways part is ordinary static tyre grip.
+        float longitudinalHold = 0f;
+        float contactSpeed = MathF.Sqrt(longitudinal * longitudinal + lateral * lateral);
+        if (contactSpeed < 0.35f && state.Load > 1f && gravity.LengthSquared() > 1e-6f)
+        {
+            float normalGravity = MathF.Abs(Vector3.Dot(gravity, normal));
+            float supportedWeight = body.Mass * normalGravity;
+            if (supportedWeight > 1f)
+            {
+                float share = Math.Clamp(state.Load / supportedWeight, 0f, 1f);
+                Vector3 tangentialGravity = gravity - normal * Vector3.Dot(gravity, normal);
+                Vector3 hold = -tangentialGravity * (body.Mass * share);
+
+                float brakeAvail = DrivetrainState.BrakeForce * brakeShare;
+                if (DrivetrainState.Handbrake && setup.Handbrake)
+                    brakeAvail += DrivetrainState.HandbrakeForce * MathF.Max(0.5f, brakeShare);
+
+                longitudinalHold = Math.Clamp(Vector3.Dot(hold, wheelForward), -brakeAvail, brakeAvail);
+                lateralForce += Math.Clamp(Vector3.Dot(hold, wheelRight), -lateralCap, lateralCap);
+            }
+        }
+
         state.LateralForce = lateralForce;
 
         // Combined slip: lateral force does not leave the tire with full
@@ -403,7 +431,7 @@ public sealed class VehicleDynamics
             ? 0f
             : -MathF.Sign(longitudinal) * brake;
 
-        float requested = state.DriveForce + rollForce + brakeForce;
+        float requested = state.DriveForce + rollForce + brakeForce + longitudinalHold;
         float longitudinalForce = Math.Clamp(requested, -availableLong, availableLong);
         state.LongitudinalForce = longitudinalForce;
 

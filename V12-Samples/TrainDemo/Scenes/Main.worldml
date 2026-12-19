@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Train Demo.
+
+  The wavy loop, station, train and HUD are built in C# with V12.Vehicle.Rail.
+  This file only carries the bootstrap component so the host has a world to
+  load and the scene is assembled after the world lock is released.
+-->
+<World name="TrainDemo">
+	<Element name="Bootstrap">
+		<Component type="TrainDemoBootstrap" />
+	</Element>
+</World>

@@ -261,6 +261,16 @@ a host that wants to force-reclaim, can call `AssignSimulatingUser` /
 `ReleaseSimulatingUser` through its own session. The package does not impose
 authorization rules.
 
+## Rail vehicles
+
+Trains, trams, monorails, ski lifts and other rail-bound rides live in the same
+package under `V12.Vehicle.Rail`. A rail is a compiled Bezier/straight path
+with an optional generated mesh; a carriage is a dynamic body held to it by
+capped wheelset forces, so it derails when the rails cannot hold it. The layer
+also has ball-socket couplers and a drivable motor that reuses
+`IVehicleInputSource` and `VehicleIntent`. Start with `world.SpawnRailLoop` and
+`world.SpawnTrain` (see [`RAIL.md`](RAIL.md) for the full guide).
+
 ## Limits and next steps
 
 - The model is a raycast car. It does not do tire deformation, contact-patch
@@ -273,5 +283,7 @@ authorization rules.
   that starts inside the chassis would see it at zero distance.
 - The drivetrain is automatic. A manual gearbox is a custom
   `IVehicleDrivetrain`, not a mode inside `VehicleComponent`.
-- A parked car on a steep slope relies on the service brake. Static parking
-  friction on a dead stop is a future model detail.
+- A parked car holds on a slope through static hold in the tire model: brake or
+  handbrake capacity cancels gravity along the contact plane while the wheels
+  are at rest, and sideways static grip resists the lateral component. On a
+  slope steeper than the tire friction or brake force can hold, it still slides.
