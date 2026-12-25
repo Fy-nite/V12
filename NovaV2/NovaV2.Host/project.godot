@@ -55,6 +55,7 @@ common/physics_ticks_per_second=120
 
 textures/streaming/enabled=true
 rendering_device/driver.macos="vulkan"
+driver/threads/thread_model=2
 textures/vram_compression/import_s3tc_bptc=true
 textures/vram_compression/import_etc2_astc=true
 scaling_3d/fsr_sharpness=0.87

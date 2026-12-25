@@ -14,6 +14,7 @@ costs a few hundred bytes on the wire instead of a model upload.
 | `AvatarComponent` | Authorable component that builds the visible parts for a definition. |
 | `AvatarArmIkComponent` | Reach-limited two-bone arm IK for VR hand tracking. |
 | `AvatarPartAttachmentComponent` | Follows a rig bone; implements the fit rules. |
+| `AvatarFirstPersonViewComponent` | Hides chosen slots (head family by default) from the local player's first-person views only. |
 
 ## Slots
 
@@ -52,6 +53,28 @@ still move those joints. As soon as the avatar has a
 `AvatarProportions`: `Scale`, `SpineLength`, `ArmLength`, `LegLength`,
 `HandScale`, `HeadScale`, all clamped to sane ranges on load. `ArmLength`
 drives the VR reach budget: `maxReach = restArmLength × ArmLength`.
+
+## First-person head hiding
+
+`AvatarFirstPersonViewComponent` (attach it next to `AvatarComponent`) keeps the
+local player from seeing their own head without taking it away from anyone
+else. It writes `RenderFilterComponent.ExcludedViewIds` on the subtrees of the
+configured slots instead of deactivating them, so:
+
+- Only the local first-person `RenderViewComponent` views are excluded. A
+  mirror, picture-in-picture or another player's screen still draws the head.
+- `HiddenSlots` defaults to `Head,Face,Headwear`. Hands, held items and the rest
+  of the body are never targeted because they are different slots (and held
+  items are not avatar parts at all).
+- Views resolve automatically to the active camera simulated by this peer, or
+  come from an explicit `ViewIds` list.
+- While an XR tracking service is registered it falls back to deactivating the
+  slots: the headset camera owns that view, so per-view routing cannot reach it
+  (`HideInXr`).
+
+Every peer runs the component, but only the peer simulating the avatar applies
+it (`WorldSession.IsSimulatedLocallyInTree`), so you never hide somebody else's
+head on their behalf.
 
 ## VR arms (reach limit)
 
@@ -93,6 +116,22 @@ Anchors used by the exporter: `bottom_center` (neck, sole, wrist, hem),
 
 Starter manifest: `Samples/parts.json` (the manifest produced from the real
 scene).
+
+## Contributing part models (per-part sources)
+
+The authored monolith scene is split into one Blender source per part
+under `V12.Avatar/Source/parts/<folder>/<id>.blend` (metadata stamped on
+the scene as `v12_part`). Sources are origin-centred on their anchor
+point; placement tuning is a stamped `offset` (metres, bone space,
+runtime-applied), not a remodel. Contributors edit only their own part blend,
+then rebuild its GLB + manifest entry with
+`V12.Avatar/Tools/build_parts.ps1 -Part <id>` (or all parts with no
+argument). `Source/avatar_reference.blend` is the full scene for linking
+as read-only context while editing a part. Blends and part GLBs are
+Git-LFS tracked. `Tools/split_parts.py` regenerates the split from the
+monolith; the monolith path (`export_parts.py`) still works unchanged.
+Contributor instructions: `V12.Avatar/Source/README.md` (short version)
+and [`AVATAR_PARTS.md`](AVATAR_PARTS.md) (full contract and walkthrough).
 
 ## Usage
 

@@ -12,8 +12,48 @@ public struct GaitInput
     public float DeltaTime;
     public float PlanarSpeed;
 
+    /// <summary>
+    /// Signed speed along the rig's forward axis, in metres per second.
+    /// Negative walks backward. Only read when <see cref="HasMoveDirection"/>
+    /// is true; otherwise <see cref="PlanarSpeed"/> is taken as forward speed.
+    /// </summary>
+    public float ForwardSpeed;
+
+    /// <summary>
+    /// Signed speed along the rig's left axis. Positive sidesteps left.
+    /// Only read when <see cref="HasMoveDirection"/> is true.
+    /// </summary>
+    public float LateralSpeed;
+
+    /// <summary>
+    /// True when <see cref="ForwardSpeed"/>/<see cref="LateralSpeed"/>
+    /// describe movement relative to facing. The feet then step along the
+    /// actual travel direction instead of always forward.
+    /// </summary>
+    public bool HasMoveDirection;
+
     /// <summary>Yaw rate in radians per second. Leads the pelvis into the turn.</summary>
     public float TurnRate;
+
+    /// <summary>
+    /// Vertical speed in model space (positive along the rig's up axis).
+    /// Magnitude past about 1.2 m/s reads as airborne: legs tuck, arms
+    /// lift, and touching back down dips the pelvis. Zero when grounded
+    /// or unknown.
+    /// </summary>
+    public float VerticalSpeed;
+
+    /// <summary>
+    /// Seated blend in [0, 1]: hips flex and knees bend as if on a chair.
+    /// For vehicle seats and chairs; the caller zeroes travel speeds.
+    /// </summary>
+    public float SeatedBlend;
+
+    /// <summary>
+    /// Head pitch in radians, positive looking up. Applied at the neck
+    /// (or head) bone after the torso work.
+    /// </summary>
+    public float HeadPitchRad;
 
     /// <summary>Ground height under the left foot, as an up-coordinate in model space.</summary>
     public float LeftGroundHeight;
@@ -78,6 +118,12 @@ public sealed class ProceduralGait
 {
     private float _phase;
     private float _speed;
+    private Vector3 _smoothedVelocity;
+    private Vector3 _stepDirection;
+    private bool _hasStepDirection;
+    private float _airBlend;
+    private float _landBlend;
+    private bool _wasAirborne;
     private bool _initialized;
 
     private HumanoidRig? _rig;
@@ -95,6 +141,12 @@ public sealed class ProceduralGait
     {
         _phase = 0f;
         _speed = 0f;
+        _smoothedVelocity = default;
+        _stepDirection = default;
+        _hasStepDirection = false;
+        _airBlend = 0f;
+        _landBlend = 0f;
+        _wasAirborne = false;
         _initialized = false;
         _rig = null;
         _leftLeg = null;
@@ -127,16 +179,65 @@ public sealed class ProceduralGait
         Vector3 left = rig.Left;
 
         float dt = Math.Clamp(input.DeltaTime, 0f, 0.1f);
-        float targetSpeed = MathF.Max(0f, input.PlanarSpeed);
+
+        // Velocity in model space. Without a move direction the scalar
+        // planar speed is taken as forward speed (the original contract);
+        // with one, backward and sideways travel keep their signs.
+        Vector3 velocity = input.HasMoveDirection
+            ? forward * input.ForwardSpeed + left * input.LateralSpeed
+            : forward * MathF.Max(0f, input.PlanarSpeed);
+
         if (!_initialized)
         {
-            _speed = targetSpeed;
+            _smoothedVelocity = velocity;
             _initialized = true;
         }
         else
         {
             float blend = 1f - MathF.Exp(-MathF.Max(0f, settings.SpeedSmoothing) * dt);
-            _speed += (targetSpeed - _speed) * blend;
+            _smoothedVelocity += (velocity - _smoothedVelocity) * blend;
+        }
+        _speed = _smoothedVelocity.Length();
+
+        // The direction the feet step along: the smoothed travel
+        // direction, eased so a direction change turns the steps instead
+        // of snapping them. Defaults to facing.
+        Vector3 planarVelocity = _smoothedVelocity - up * Vector3.Dot(_smoothedVelocity, up);
+        if (planarVelocity.LengthSquared() > 1e-6f)
+        {
+            Vector3 desired = Vector3.Normalize(planarVelocity);
+            if (!_hasStepDirection)
+            {
+                _stepDirection = desired;
+                _hasStepDirection = true;
+            }
+            else if (dt > 0f)
+            {
+                float turnBlend = 1f - MathF.Exp(-10f * dt);
+                Vector3 blended = _stepDirection + (desired - _stepDirection) * turnBlend;
+                if (blended.LengthSquared() > 1e-8f)
+                    _stepDirection = Vector3.Normalize(blended);
+            }
+        }
+        else if (!_hasStepDirection)
+        {
+            _stepDirection = forward;
+            _hasStepDirection = true;
+        }
+
+        // Airborne blend from vertical speed: fast up fast, settle a
+        // little slower. Touching back down fires one landing dip.
+        if (dt > 0f)
+        {
+            bool airborneNow = MathF.Abs(input.VerticalSpeed) > 1.2f;
+            if (_wasAirborne && !airborneNow)
+                _landBlend = 1f;
+            _wasAirborne = airborneNow;
+
+            float airRate = airborneNow ? 10f : 7f;
+            float airK = 1f - MathF.Exp(-airRate * dt);
+            _airBlend += ((airborneNow ? 1f : 0f) - _airBlend) * airK;
+            _landBlend *= MathF.Exp(-3.5f * dt);
         }
 
         float walkSpeed = MathF.Max(0.01f, settings.WalkSpeed);
@@ -169,14 +270,27 @@ public sealed class ProceduralGait
             - (rig.LeftAnkleLift + rig.RightAnkleLift) * 0.5f);
         float vertical = MathF.Max(0.01f, restVertical - hipDrop);
         float maxHorizontal = MathF.Sqrt(MathF.Max(0f, reach * reach - vertical * vertical));
-        float maxHalfStride = MathF.Sqrt(MathF.Max(0f, maxHorizontal * maxHorizontal - lateral * lateral));
+
+        // The pelvis also sways sideways over the stance leg; reserving
+        // room for that keeps every foot target inside leg reach, so
+        // planted feet actually reach the ground instead of hovering
+        // short of their targets at the sway extremes.
+        float swayReserve = settings.HipSway * legLength * moveBlend;
+        float lateralRoom = lateral + swayReserve;
+        float maxHalfStride = MathF.Sqrt(MathF.Max(0f, maxHorizontal * maxHorizontal - lateralRoom * lateralRoom));
 
         float stride = _speed > settings.IdleSpeed
             ? MathF.Min(_speed * MathF.Max(0.05f, cycle), 2f * maxHalfStride / duty)
             : 0f;
 
         if (stride > 1e-4f && dt > 0f)
-            _phase = Frac(_phase + _speed * dt / stride);
+        {
+            // Phase advances by distance travelled along the step
+            // direction, so reversing direction reverses the cycle
+            // instead of moonwalking forward.
+            float along = Vector3.Dot(_smoothedVelocity, _stepDirection);
+            _phase = Frac(_phase + along * dt / stride);
+        }
 
         float halfStride = stride * duty * 0.5f;
         float stepHeight = settings.StepHeight * legLength * moveBlend;
@@ -186,19 +300,27 @@ public sealed class ProceduralGait
 
         Foot leftFoot = EvaluateFoot(_phase, duty, halfStride, stepHeight,
             leftGround - rig.GroundHeight, rig.LeftAnkleLift, rig.LeftAnkleRest,
-            up, forward);
+            up, _stepDirection);
         Foot rightFoot = EvaluateFoot(_phase + 0.5f, duty, halfStride, stepHeight,
             rightGround - rig.GroundHeight, rig.RightAnkleLift, rig.RightAnkleRest,
-            up, forward);
+            up, _stepDirection);
 
         // Pelvis: bob twice per cycle, sway toward the stance foot, settle a
         // little so the knees bend, then follow the ground the planted feet are on.
+        // Sway runs perpendicular to the step direction (the body's left when
+        // walking forward), so sidesteps sway fore-aft instead.
         float tau = MathF.Tau;
         float bob = -settings.HipBob * legLength * MathF.Cos(2f * tau * _phase) * moveBlend;
         float sway = settings.HipSway * legLength * MathF.Sin(tau * _phase) * moveBlend;
+        Vector3 swayDir = Vector3.Cross(up, _stepDirection);
+        if (swayDir.LengthSquared() < 1e-8f)
+            swayDir = left;
+        else
+            swayDir = Vector3.Normalize(swayDir);
 
         float pelvisGround = PelvisGround(leftGround, rightGround, leftFoot, rightFoot);
-        float desiredRise = bob + (pelvisGround - rig.GroundHeight) - hipDrop;
+        float desiredRise = bob + (pelvisGround - rig.GroundHeight) - hipDrop
+                            - settings.LandDip * legLength * _landBlend;
 
         // Do not let the pelvis rise above what the planted legs can reach.
         float thighRestHeight = Vector3.Dot(
@@ -206,14 +328,14 @@ public sealed class ProceduralGait
         float maxThighHeight = float.PositiveInfinity;
         if (leftFoot.Planted)
         {
-            float room = ReachHeight(rig.LeftThighRest + left * sway, leftFoot.Ankle, reach, up);
+            float room = ReachHeight(rig.LeftThighRest + swayDir * sway, leftFoot.Ankle, reach, up);
             if (float.IsFinite(room))
                 maxThighHeight = MathF.Min(maxThighHeight, Vector3.Dot(leftFoot.Ankle, up) + room);
         }
 
         if (rightFoot.Planted)
         {
-            float room = ReachHeight(rig.RightThighRest + left * sway, rightFoot.Ankle, reach, up);
+            float room = ReachHeight(rig.RightThighRest + swayDir * sway, rightFoot.Ankle, reach, up);
             if (float.IsFinite(room))
                 maxThighHeight = MathF.Min(maxThighHeight, Vector3.Dot(rightFoot.Ankle, up) + room);
         }
@@ -232,15 +354,22 @@ public sealed class ProceduralGait
             boneLocals, rig,
             rig.Bone(SkeletalBoneRole.Hips),
             Quaternion.CreateFromAxisAngle(up, hipYaw),
-            up * rise + left * sway);
+            up * rise + swayDir * sway);
 
         pose.Compose(boneLocals, rig.BoneParents);
 
-        ApplyTorso(pose, rig, settings, speedT, moveBlend, hipYaw, tau, up);
-        ApplyArms(pose, rig, settings, moveBlend, _phase, tau, up);
+        // Lean follows the travel direction relative to facing: forward
+        // travel leans in, backward travel leans back, sidesteps upright.
+        float leanFactor = Vector3.Dot(_stepDirection, forward);
+        ApplyTorso(pose, rig, settings, speedT, moveBlend, hipYaw, tau, up, leanFactor, input.HeadPitchRad);
+        ApplyArms(pose, rig, settings, moveBlend, _phase, tau, up, _airBlend);
 
         pose.SolveTwoBone(_leftLeg!, leftFoot.Ankle, forward);
         pose.SolveTwoBone(_rightLeg!, rightFoot.Ankle, forward);
+
+        // Seated / airborne / landing leg pose on top of the gait solve:
+        // hips flex, knees bend. Zero when grounded and moving normally.
+        ApplyLegPose(pose, rig, Math.Clamp(input.SeatedBlend, 0f, 1f), _airBlend, _landBlend);
 
         pose.WriteLocals();
 
@@ -274,11 +403,13 @@ public sealed class ProceduralGait
         float moveBlend,
         float hipYaw,
         float tau,
-        Vector3 up)
+        Vector3 up,
+        float leanFactor,
+        float headPitchRad)
     {
         if (rig.HasSpine)
         {
-            float leanDegrees = Lerp(settings.WalkLeanDegrees, settings.RunLeanDegrees, speedT) * moveBlend;
+            float leanDegrees = Lerp(settings.WalkLeanDegrees, settings.RunLeanDegrees, speedT) * moveBlend * leanFactor;
             if (MathF.Abs(leanDegrees) > 1e-4f)
             {
                 // Rotating about the body's left axis tips the chest forward.
@@ -294,6 +425,64 @@ public sealed class ProceduralGait
             pose.RotateBone(rig.Bone(SkeletalBoneRole.Chest),
                 Quaternion.CreateFromAxisAngle(up, -hipYaw * 0.7f));
         }
+
+        // Head pitch (positive = looking up) at the neck, else the head.
+        // Rotating the forward axis about the body's left axis by -pitch
+        // tips it up by pitch, matching the camera convention.
+        float pitch = Math.Clamp(headPitchRad, -1.2f, 1.2f);
+        if (MathF.Abs(pitch) > 1e-5f)
+        {
+            int headBone = rig.Has(SkeletalBoneRole.Neck)
+                ? rig.Bone(SkeletalBoneRole.Neck)
+                : rig.Bone(SkeletalBoneRole.Head);
+            if (headBone >= 0)
+            {
+                pose.RotateBone(headBone,
+                    Quaternion.CreateFromAxisAngle(rig.Left, -pitch));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Seated / airborne / landing leg pose layered on the gait solve.
+    /// Thighs flex forward about the body's right axis (-Left); knees
+    /// bend the shins back. Seated reads as a chair pose, airborne as a
+    /// jump tuck, landing adds a brief extra knee bend under the pelvis dip.
+    /// </summary>
+    private static void ApplyLegPose(
+        SkeletalPoseSolver pose,
+        HumanoidRig rig,
+        float seated,
+        float air,
+        float land)
+    {
+        if (seated <= 1e-4f && air <= 1e-4f && land <= 1e-4f)
+            return;
+
+        float thighFlex = DegToRad(70f) * seated + DegToRad(28f) * air;
+        float kneeBend = -(DegToRad(62f) * seated + DegToRad(48f) * air + DegToRad(22f) * land);
+        Vector3 axis = -rig.Left;
+
+        ApplyLegPose(pose, rig, SkeletalBoneRole.LeftUpperLeg, SkeletalBoneRole.LeftLowerLeg, axis, thighFlex, kneeBend);
+        ApplyLegPose(pose, rig, SkeletalBoneRole.RightUpperLeg, SkeletalBoneRole.RightLowerLeg, axis, thighFlex, kneeBend);
+    }
+
+    private static void ApplyLegPose(
+        SkeletalPoseSolver pose,
+        HumanoidRig rig,
+        SkeletalBoneRole thighRole,
+        SkeletalBoneRole shinRole,
+        Vector3 axis,
+        float thighFlex,
+        float kneeBend)
+    {
+        int thigh = rig.Bone(thighRole);
+        if (thigh >= 0 && MathF.Abs(thighFlex) > 1e-5f)
+            pose.RotateBone(thigh, Quaternion.CreateFromAxisAngle(axis, thighFlex));
+
+        int shin = rig.Bone(shinRole);
+        if (shin >= 0 && MathF.Abs(kneeBend) > 1e-5f)
+            pose.RotateBone(shin, Quaternion.CreateFromAxisAngle(axis, kneeBend));
     }
 
     private static void ApplyArms(
@@ -303,7 +492,8 @@ public sealed class ProceduralGait
         float moveBlend,
         float phase,
         float tau,
-        Vector3 up)
+        Vector3 up,
+        float airBlend)
     {
         if (!rig.HasArms)
             return;
@@ -327,6 +517,19 @@ public sealed class ProceduralGait
             rig.Bone(SkeletalBoneRole.RightUpperArm),
             rig.Bone(SkeletalBoneRole.RightLowerArm),
             rig.RightArmOut, down, rightSwing, elbow, rig.Left, up);
+
+        // Airborne: lift both arms out to the sides. Rotating about the
+        // forward axis raises a hanging arm outward (left +, right -).
+        if (airBlend > 1e-4f)
+        {
+            float raise = DegToRad(42f) * airBlend;
+            int leftArm = rig.Bone(SkeletalBoneRole.LeftUpperArm);
+            if (leftArm >= 0)
+                pose.RotateBone(leftArm, Quaternion.CreateFromAxisAngle(rig.Forward, raise));
+            int rightArm = rig.Bone(SkeletalBoneRole.RightUpperArm);
+            if (rightArm >= 0)
+                pose.RotateBone(rightArm, Quaternion.CreateFromAxisAngle(rig.Forward, -raise));
+        }
     }
 
     private static void ApplyArm(
@@ -344,11 +547,14 @@ public sealed class ProceduralGait
             return;
 
         // Down first (about up x armOut), then swing (about the body's right),
-        // so the arm hangs and then travels fore and aft.
+        // so the arm hangs and then travels fore and aft. Quaternion
+        // composition applies the right operand first, and rotating a
+        // sideways T-pose arm about the body's right axis before lowering
+        // it would swing nothing at all - the arm lies along that axis.
         Quaternion downRotation = Quaternion.CreateFromAxisAngle(
             NormalizeOr(Vector3.Cross(up, armOut), Vector3.UnitZ), down);
         Quaternion swingRotation = Quaternion.CreateFromAxisAngle(-left, swing);
-        Quaternion combined = Quaternion.Multiply(downRotation, swingRotation);
+        Quaternion combined = Quaternion.Multiply(swingRotation, downRotation);
 
         pose.RotateBone(upperArm, combined);
 
@@ -382,7 +588,7 @@ public sealed class ProceduralGait
         float ankleLift,
         Vector3 rest,
         Vector3 up,
-        Vector3 forward)
+        Vector3 stepDirection)
     {
         float p = Frac(phase);
         float z;
@@ -406,7 +612,7 @@ public sealed class ProceduralGait
         }
 
         Vector3 ankle = rest
-                        + forward * z
+                        + stepDirection * z
                         + up * (groundDelta + lift);
 
         return new Foot(ankle, planted);

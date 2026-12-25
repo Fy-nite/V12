@@ -1,4 +1,5 @@
 using Godot;
+using NovaV2.Rendering.Shaders;
 using V12.Core.Diagnostics;
 using System.Collections.Concurrent;
 using System.Globalization;
@@ -433,14 +434,33 @@ public sealed class NovaV2Renderer : IRenderer, IRendererLifecycle, IRendererSta
             RequireAvailableLocked();
 
             var record = new ShaderRecord { Handle = default, Program = program };
-            bool custom = program.SourceLanguage is ShaderSourceLanguage.GodotSpatial or ShaderSourceLanguage.GodotCanvasItem;
+            bool custom = program.SourceLanguage is ShaderSourceLanguage.GodotSpatial
+                or ShaderSourceLanguage.GodotCanvasItem
+                or ShaderSourceLanguage.Glsl;
             if (custom)
             {
                 if (string.IsNullOrWhiteSpace(program.Source))
                     RejectLocked($"Shader '{program.AssetUri ?? "<custom>"}' has no source for {program.SourceLanguage}.");
 
+                string godotSource = program.Source!;
+                if (program.SourceLanguage == ShaderSourceLanguage.Glsl)
+                {
+                    // Canonical authored shaders are V12 surface GLSL on every
+                    // backend. NovaV2 is the backend that translates: GLSL
+                    // arrives here, GDShader is what Godot consumes. Godot*
+                    // programs are legacy pass-through.
+                    try
+                    {
+                        godotSource = GlslToGodotTranspiler.Translate(program.Source!, program.Framing);
+                    }
+                    catch (GlslToGodotTranspiler.TranspileException ex)
+                    {
+                        RejectLocked($"Shader '{program.AssetUri ?? "<custom>"}' GLSL-to-Godot transpile failed: {ex.Message}");
+                    }
+                }
+
                 record.IsCustom = true;
-                record.GodotShader = new Shader { Code = program.Source };
+                record.GodotShader = new Shader { Code = godotSource };
             }
             else if (program.BuiltIn == BuiltInShader.None)
             {

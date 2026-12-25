@@ -38,6 +38,21 @@ public sealed class SkeletalIKComponent : ComponentBase
     public string LeftTargetName { get; set; } = "LeftHand";
     public string RightTargetName { get; set; } = "RightHand";
 
+    /// <summary>
+    /// Explicit target elements, winning over the name search when set.
+    /// For replicated avatars each instance must aim at its own proxy
+    /// elements - a world-wide name search can only ever find one
+    /// player's targets. The owner may reassign these when a snapshot
+    /// replaces the elements.
+    /// </summary>
+    public IWorldElement? HeadTargetElement { get; set; }
+
+    /// <inheritdoc cref="HeadTargetElement"/>
+    public IWorldElement? LeftTargetElement { get; set; }
+
+    /// <inheritdoc cref="HeadTargetElement"/>
+    public IWorldElement? RightTargetElement { get; set; }
+
     public int Iterations { get; set; } = 12;
     public float Tolerance { get; set; } = 0.002f;
 
@@ -127,7 +142,10 @@ public sealed class SkeletalIKComponent : ComponentBase
             ResolveManager(Owner);
         if (_manager is not null && !_chainsResolved)
             TryResolveChains();
-        if (_headTarget is null || _leftTarget is null || _rightTarget is null)
+        if (_headTarget is null || _leftTarget is null || _rightTarget is null
+            || (HeadTargetElement is not null && !ReferenceEquals(_headTarget, HeadTargetElement))
+            || (LeftTargetElement is not null && !ReferenceEquals(_leftTarget, LeftTargetElement))
+            || (RightTargetElement is not null && !ReferenceEquals(_rightTarget, RightTargetElement)))
             ResolveTargets();
     }
 
@@ -171,12 +189,18 @@ public sealed class SkeletalIKComponent : ComponentBase
 
     private void ResolveTargets()
     {
+        _headTarget = HeadTargetElement;
+        _leftTarget = LeftTargetElement;
+        _rightTarget = RightTargetElement;
+        if (_headTarget is not null && _leftTarget is not null && _rightTarget is not null)
+            return;
+
         var root = GameRoot.Instance;
         if (root is null) return;
 
-        _headTarget = Find(root, HeadTargetName);
-        _leftTarget = Find(root, LeftTargetName);
-        _rightTarget = Find(root, RightTargetName);
+        _headTarget ??= Find(root, HeadTargetName);
+        _leftTarget ??= Find(root, LeftTargetName);
+        _rightTarget ??= Find(root, RightTargetName);
     }
 
     private static int[]? ResolveChain(SkeletalManagerComponent manager, string? names, string label)

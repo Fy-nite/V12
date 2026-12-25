@@ -136,6 +136,10 @@ the game-view router.
 - `DrawItem` carries `WorldId`, `LayerMask` and an optional `ViewId`
   restriction. Normal scene items use `ViewId = 0` and render in every view
   whose world and layer match. UI items use their UI view id.
+- Per-view exclusions (`RenderFilterComponent.ExcludedViewIds`) are resolved
+  by the producer, not the renderer: an excluded element is emitted once per
+  remaining view with that view's id, so a renderer only ever sees ordinary
+  `ViewId`-routed items.
 - The same world can render in several views with different cameras. World
   isolation and layers are renderer policy; NovaV2 maps world ids into
   reserved layer bits.

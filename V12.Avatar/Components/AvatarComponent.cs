@@ -7,6 +7,7 @@ using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Interfaces;
+using V12.Core.Networking;
 using V12.Core.Interfaces.Renderer;
 using V12.Skeletal.Components;
 
@@ -27,6 +28,14 @@ namespace V12.Avatar.Components
     [ComponentEntry("AVATAR", "Avatar", SingleInstance = true, SortOrder = 10, Icon = "person")]
     public sealed class AvatarComponent : ComponentBase
     {
+        public AvatarComponent()
+        {
+            // Every peer renders every avatar, rebuilding the parts from the
+            // replicated definition; without this only the simulating peer
+            // would assemble a body and the others would see none.
+            SimulationScope = ComponentSimulationScope.Everywhere;
+        }
+
         private static readonly Dictionary<string, AvatarLibrary> LibraryCache =
             new(StringComparer.OrdinalIgnoreCase);
 
@@ -47,6 +56,61 @@ namespace V12.Avatar.Components
 
         /// <summary>Assemble once when the avatar first ticks.</summary>
         public bool AutoBuild { get; set; } = true;
+
+        /// <summary>
+        /// Assign a synthetic, points-only humanoid skeleton (see
+        /// <see cref="AvatarSkeleton"/>) driven by procedural locomotion,
+        /// when the avatar has no authored
+        /// <see cref="SkeletalManagerComponent"/>. Parts then follow the
+        /// skeleton's points through the bone attachment instead of the
+        /// rig-less static layout. Proportions rebuild the skeleton.
+        /// </summary>
+        public bool ProceduralSkeleton { get; set; }
+
+        /// <summary>Walk tuning for the assigned procedural skeleton, metres per second.</summary>
+        public float ProceduralWalkSpeed { get; set; } = 1.4f;
+
+        /// <summary>Run tuning for the assigned procedural skeleton, metres per second.</summary>
+        public float ProceduralRunSpeed { get; set; } = 4.2f;
+
+        /// <summary>Seconds per full gait cycle at walk speed. Lower cycle time quickens cadence at a given speed.</summary>
+        public float ProceduralWalkCycleTime { get; set; } = 1.0f;
+
+        /// <summary>Seconds per full gait cycle at run speed.</summary>
+        public float ProceduralRunCycleTime { get; set; } = 0.62f;
+
+        /// <summary>Degrees the arms rotate down from the skeleton's T-pose rest.</summary>
+        public float ProceduralArmRestDownDegrees { get; set; } = 55f;
+
+        /// <summary>Pelvis settle fraction of leg length while moving; buys the stride reach room.</summary>
+        public float ProceduralHipDrop { get; set; } = 0.06f;
+
+        /// <summary>
+        /// Head pitch in degrees, positive looking up, replicated from the
+        /// avatar's owner (the game writes its camera/view pitch here each
+        /// frame). Consumed by the procedural gait's neck bone on every
+        /// peer; zero keeps the head level with the torso.
+        /// </summary>
+        [Sync]
+        public float HeadPitchDegrees;
+
+        /// <summary>
+        /// True while the owner's tracked head pose drives this avatar's
+        /// head proxy (XR). The game writes it from its rig each frame;
+        /// when set, neck IK aims the head at the proxy instead of the
+        /// pitch value above. Replicated like the pitch.
+        /// </summary>
+        [Sync]
+        public bool HeadTracked;
+
+        /// <summary>
+        /// True while the owner's tracked hand poses drive this avatar's
+        /// hand proxies (XR). When set, reach-limited arm IK aims the
+        /// hands at the proxies; when clear the gait swings the arms.
+        /// Replicated like the pitch.
+        /// </summary>
+        [Sync]
+        public bool HandsTracked;
 
         /// <summary>The live definition. Falls back to a default built from the
         /// library when none was authored, so an avatar element is never empty.</summary>
@@ -144,7 +208,10 @@ namespace V12.Avatar.Components
             _parts.Clear();
             _parts.AddRange(AvatarAssembler.Build(owner, _definition, Library,
                 owner.GetComponent<SkeletalManagerComponent>()
-                ?? owner.Parent?.GetComponent<SkeletalManagerComponent>()));
+                ?? owner.Parent?.GetComponent<SkeletalManagerComponent>(),
+                ProceduralSkeleton, ProceduralWalkSpeed, ProceduralRunSpeed,
+                ProceduralArmRestDownDegrees, ProceduralHipDrop,
+                ProceduralWalkCycleTime, ProceduralRunCycleTime));
 
             GameRoot.Log?.Information(
                 "[Avatar] Assembled {Count} part(s) for {Owner} from {Library}",

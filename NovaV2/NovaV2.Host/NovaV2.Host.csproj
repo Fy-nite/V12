@@ -42,6 +42,17 @@
     <ProjectReference Include="$(V12RuntimeProject)" />
     <ProjectReference Include="$(V12RenderingProject)" />
     <ProjectReference Include="$(V12PakProject)" />
+    <!--
+      Voxel worlds render and collide through two separate assemblies, and
+      neither is reachable from the references above: V12.Voxel used to arrive
+      only through the debug MCP probe, and V12.Voxel.Physics through nothing at
+      all. A renderer built without them parses a voxel world with
+      "Unknown component type 'VoxelColliderComponent' ... component skipped":
+      the planet still renders, but it has no collision bodies, so the player
+      falls straight through it. Ship both from every build configuration.
+    -->
+    <ProjectReference Include="$(V12VoxelProject)" />
+    <ProjectReference Include="$(V12VoxelPhysicsProject)" />
   </ItemGroup>
 
   <!-- Debug-only: V12.MCP.Probe is the in-game half of V12 MCP. It is not

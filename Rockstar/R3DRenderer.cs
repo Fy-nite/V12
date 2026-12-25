@@ -68,6 +68,13 @@ namespace Rockstar
             public MaterialDesc Desc;
             public MaterialValue[] Parameters = Array.Empty<MaterialValue>();
             public MaterialTextureBinding[] Textures = Array.Empty<MaterialTextureBinding>();
+
+            // Per-material surface-shader alias: aliases carry independent
+            // uniform/sampler state, which is what makes two materials on one
+            // custom shader with different values correct in a single frame.
+            public SurfaceShader CustomAlias;
+            public bool HasCustomAlias;
+            public readonly Dictionary<int, SurfaceShader> CustomOverrideAliases = new();
         }
 
         private sealed class RenderTargetRecord
@@ -408,6 +415,18 @@ namespace Rockstar
                 var drawMaterial = BuildMaterial(material);
                 ApplyOverrides(ref drawMaterial, frame, item.OverridesIndex);
 
+                if (material.HasCustomAlias &&
+                    item.OverridesIndex >= 0 &&
+                    item.OverridesIndex < frame.DrawOverrides.Length)
+                {
+                    var overrides = frame.DrawOverrides.Span[item.OverridesIndex].Values.Span;
+                    if (!overrides.IsEmpty)
+                    {
+                        drawMaterial.Shader = GetOrCreateCustomOverrideShaderLocked(
+                            material, item.OverridesIndex, overrides);
+                    }
+                }
+
                 var drawMesh = mesh.Mesh;
                 drawMesh.ShadowCastMode = material.Desc.CastShadows
                     ? ShadowCastMode.OnAuto
@@ -684,21 +703,35 @@ namespace Rockstar
                 var handle = NewHandleLocked();
                 var record = new ShaderRecord { Handle = handle, Program = program };
 
-                if (program.BuiltIn == BuiltInShader.None &&
-                    program.SourceLanguage == ShaderSourceLanguage.Glsl &&
-                    !string.IsNullOrWhiteSpace(program.Source))
+                if (program.BuiltIn == BuiltInShader.None)
                 {
+                    if (program.SourceLanguage != ShaderSourceLanguage.Glsl)
+                    {
+                        RejectLocked(
+                            $"[Rockstar] Shader '{program.AssetUri ?? "<inline>"}' uses {program.SourceLanguage} source, " +
+                            "which Rockstar cannot consume; canonical V12 GLSL is required.");
+                    }
+                    if (string.IsNullOrWhiteSpace(program.Source))
+                    {
+                        RejectLocked(
+                            $"[Rockstar] Shader '{program.AssetUri ?? "<inline>"}' has no GLSL source.");
+                    }
+
                     try
                     {
                         record.Custom = R3D.LoadSurfaceShaderFromMemory(program.Source);
-                        record.HasCustom = true;
                     }
                     catch (Exception ex)
                     {
-                        WarnOnceLocked(
-                            "shader:" + (program.AssetUri ?? "custom"),
+                        RejectLocked(
                             $"[Rockstar] Custom shader '{program.AssetUri ?? "<inline>"}' could not be loaded: {ex.Message}");
                     }
+                    if (record.Custom.Equals(default(SurfaceShader)))
+                    {
+                        RejectLocked(
+                            $"[Rockstar] Custom shader '{program.AssetUri ?? "<inline>"}' failed to load in R3D.");
+                    }
+                    record.HasCustom = true;
                 }
 
                 _shaders[handle.Id] = record;
@@ -738,7 +771,7 @@ namespace Rockstar
                 ValidateMaterialBindingsLocked(parameters, textures);
 
                 var handle = NewHandleLocked();
-                _materials[handle.Id] = new MaterialRecord
+                var record = new MaterialRecord
                 {
                     Handle = handle,
                     Shader = shader,
@@ -746,6 +779,15 @@ namespace Rockstar
                     Parameters = parameters,
                     Textures = textures,
                 };
+                _materials[handle.Id] = record;
+
+                var shaderRecord = _shaders[shader.Value.Id];
+                if (shaderRecord.HasCustom)
+                {
+                    record.CustomAlias = CreateCustomAliasLocked(shaderRecord.Custom, record, $"material {handle}");
+                    record.HasCustomAlias = true;
+                }
+
                 return new MaterialHandle(handle);
             }
         }
@@ -765,6 +807,12 @@ namespace Rockstar
                 record.Desc = desc with { Parameters = parameters, Textures = textures };
                 record.Parameters = parameters;
                 record.Textures = textures;
+
+                if (record.HasCustomAlias)
+                {
+                    var reflection = _shaders[record.Shader.Value.Id].Program.Reflection;
+                    ApplyCustomShaderStateLocked(record.CustomAlias, reflection, parameters, textures);
+                }
             }
         }
 
@@ -774,8 +822,176 @@ namespace Rockstar
             {
                 RequireAvailableLocked();
                 RequireLocked(material.Value, ResourceKind.Material);
+
+                if (_materials.TryGetValue(material.Value.Id, out var record))
+                    UnloadCustomAliasesLocked(record);
+
                 _materials.Remove(material.Value.Id);
             }
+        }
+
+        // ── Custom surface-shader state ─────────────────────────────────────────
+        // NovaV2 gives every material its own ShaderMaterial uniforms; the R3D
+        // equivalent is one surface-shader alias per material (independent
+        // uniform/sampler state over the shared compiled program), plus one
+        // alias per draw-override set. Reflection names are the binding API on
+        // both backends.
+
+        private SurfaceShader CreateCustomAliasLocked(SurfaceShader original, MaterialRecord record, string owner)
+        {
+            var alias = R3D.LoadSurfaceShaderAlias(original);
+            if (alias.Equals(default(SurfaceShader)))
+                RejectLocked($"[Rockstar] Could not create a surface-shader alias for {owner}.");
+
+            var reflection = _shaders[record.Shader.Value.Id].Program.Reflection;
+            ApplyCustomShaderStateLocked(alias, reflection, record.Parameters, record.Textures);
+            return alias;
+        }
+
+        private SurfaceShader GetOrCreateCustomOverrideShaderLocked(
+            MaterialRecord record,
+            int overridesIndex,
+            ReadOnlySpan<DrawOverride> overrides)
+        {
+            if (!record.CustomOverrideAliases.TryGetValue(overridesIndex, out var alias))
+            {
+                alias = R3D.LoadSurfaceShaderAlias(record.CustomAlias);
+                if (alias.Equals(default(SurfaceShader)))
+                    RejectLocked($"[Rockstar] Could not create a surface-shader alias for material {record.Handle} overrides {overridesIndex}.");
+                record.CustomOverrideAliases[overridesIndex] = alias;
+            }
+
+            var reflection = _shaders[record.Shader.Value.Id].Program.Reflection;
+            ApplyCustomShaderStateLocked(alias, reflection, record.Parameters, record.Textures);
+            foreach (var item in overrides)
+                ApplyCustomShaderValueLocked(alias, reflection, item.ParameterIndex, item.Value);
+            return alias;
+        }
+
+        private void ApplyCustomShaderStateLocked(
+            SurfaceShader shader,
+            ShaderReflection? reflection,
+            MaterialValue[] parameters,
+            MaterialTextureBinding[] textures)
+        {
+            if (reflection is null)
+                return;
+
+            for (int index = 0; index < parameters.Length; index++)
+                ApplyCustomShaderValueLocked(shader, reflection, index, parameters[index]);
+
+            foreach (var binding in textures)
+            {
+                var slot = FindTextureSlot(reflection, binding.Slot);
+                if (slot is null)
+                    continue;
+                SetCustomSamplerLocked(shader, slot.Value.Name, binding.Texture);
+            }
+        }
+
+        private void ApplyCustomShaderValueLocked(
+            SurfaceShader shader,
+            ShaderReflection? reflection,
+            int parameterIndex,
+            in MaterialValue value)
+        {
+            if (reflection is null || value.Kind == MaterialValueKind.None)
+                return;
+
+            var parameter = FindParameter(reflection, parameterIndex);
+            if (parameter is null)
+                return;
+
+            switch (value.Kind)
+            {
+                case MaterialValueKind.Float:
+                {
+                    float v = value.FloatValue;
+                    R3D.SetSurfaceShaderUniform<float>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Int:
+                {
+                    int v = value.IntValue;
+                    R3D.SetSurfaceShaderUniform<int>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Bool:
+                {
+                    // R3D reads booleans as 4 bytes; a managed bool is 1 byte.
+                    int v = value.BoolValue ? 1 : 0;
+                    R3D.SetSurfaceShaderUniform<int>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Vector2:
+                {
+                    Vector2 v = value.Vector2Value;
+                    R3D.SetSurfaceShaderUniform<Vector2>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Vector3:
+                {
+                    Vector3 v = value.Vector3Value;
+                    R3D.SetSurfaceShaderUniform<Vector3>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Vector4:
+                {
+                    Vector4 v = value.Vector4Value;
+                    R3D.SetSurfaceShaderUniform<Vector4>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Matrix4x4:
+                {
+                    Matrix4x4 v = value.MatrixValue;
+                    R3D.SetSurfaceShaderUniform<Matrix4x4>(shader, parameter.Value.Name, ref v);
+                    break;
+                }
+                case MaterialValueKind.Texture:
+                    SetCustomSamplerLocked(shader, parameter.Value.Name, value.TextureValue);
+                    break;
+            }
+        }
+
+        private void SetCustomSamplerLocked(SurfaceShader shader, string name, TextureHandle texture)
+        {
+            if (!texture.IsValid)
+                return;
+            if (_textures.TryGetValue(texture.Value.Id, out var record))
+                R3D.SetSurfaceShaderSampler(shader, name, record.Texture);
+        }
+
+        private void UnloadCustomAliasesLocked(MaterialRecord record)
+        {
+            foreach (var alias in record.CustomOverrideAliases.Values)
+                R3D.UnloadSurfaceShader(alias);
+            record.CustomOverrideAliases.Clear();
+
+            if (record.HasCustomAlias)
+            {
+                R3D.UnloadSurfaceShader(record.CustomAlias);
+                record.HasCustomAlias = false;
+            }
+        }
+
+        private static ShaderParameter? FindParameter(ShaderReflection reflection, int index)
+        {
+            foreach (var parameter in reflection.Parameters)
+            {
+                if (parameter.Index == index)
+                    return parameter;
+            }
+            return null;
+        }
+
+        private static ShaderTextureSlot? FindTextureSlot(ShaderReflection reflection, int slot)
+        {
+            foreach (var texture in reflection.Textures)
+            {
+                if (texture.Slot == slot)
+                    return texture;
+            }
+            return null;
         }
 
         private R3DMaterial BuildMaterial(MaterialRecord record)
@@ -806,6 +1022,7 @@ namespace Rockstar
             {
                 V12.Rendering.BlendMode.Additive => R3D_cs.BlendMode.Additive,
                 V12.Rendering.BlendMode.Multiply => R3D_cs.BlendMode.Multiply,
+                V12.Rendering.BlendMode.PremultipliedAlpha => R3D_cs.BlendMode.PremultipliedAlpha,
                 _ => R3D_cs.BlendMode.Mix,
             };
             material.TransparencyMode = desc.Blend == V12.Rendering.BlendMode.Opaque
@@ -830,7 +1047,7 @@ namespace Rockstar
                 _shaders.TryGetValue(record.Shader.Value.Id, out var shader) &&
                 shader.HasCustom)
             {
-                material.Shader = shader.Custom;
+                material.Shader = record.HasCustomAlias ? record.CustomAlias : shader.Custom;
             }
 
             return material;
@@ -1517,6 +1734,10 @@ namespace Rockstar
                     R3D.UnloadMesh(record.Mesh);
             }
             _meshes.Clear();
+
+            // Aliases share the compiled program and must go before their owners.
+            foreach (var material in _materials.Values)
+                UnloadCustomAliasesLocked(material);
 
             foreach (var shader in _shaders.Values)
             {

@@ -118,6 +118,132 @@ public sealed class RailTests
     }
 
     [Fact]
+    public void PointRotation_BanksTheTrackFrameAtThatPoint()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("RailRoll");
+
+        var trackElement = new Element("Track");
+        world.AddElement(trackElement);
+        trackElement.AddComponent(new RailTrackComponent { Closed = false, Gauge = 1.435f });
+
+        // Straight line along -Z with zero handles. The middle point is rolled
+        // 30 degrees around its forward axis: rotating a point element must
+        // bank the track frame there, not just rotate its (zero) handles.
+        Vector3[] positions =
+        {
+            new(0f, 0f, 0f),
+            new(0f, 0f, -20f),
+            new(0f, 0f, -40f),
+        };
+        Quaternion rolled = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 30f * MathF.PI / 180f);
+
+        for (int i = 0; i < positions.Length; i++)
+        {
+            var point = new Element($"Point{i}");
+            point.LocalTransform = new TRS(
+                positions[i],
+                i == 1 ? rolled : Quaternion.Identity,
+                Vector3.One);
+            point.AddComponent(new RailPointComponent());
+            trackElement.AddChild(point);
+        }
+
+        var track = trackElement.GetComponent<RailTrackComponent>()!;
+
+        RailFrame atRolledPoint = track.Path.Sample(20f);
+        Vector3 expectedUp = Vector3.Transform(Vector3.UnitY, rolled);
+        Assert.True(Vector3.Dot(atRolledPoint.Up, expectedUp) > 0.99f,
+            $"rolled point should bank the frame: up={atRolledPoint.Up}, expected ~{expectedUp}");
+        Assert.True(MathF.Abs(atRolledPoint.Up.Y - MathF.Cos(30f * MathF.PI / 180f)) < 0.02f,
+            $"frame up should tilt by 30 degrees, got up.Y={atRolledPoint.Up.Y:F3}");
+
+        // The far end is unrotated again, so the frame is upright there.
+        RailFrame atEnd = track.Path.Sample(40f);
+        Assert.True(Vector3.Dot(atEnd.Up, Vector3.UnitY) > 0.99f,
+            $"unrotated end point should keep an upright frame, got up={atEnd.Up}");
+
+        // Orthonormality is preserved under the rolled frame.
+        Assert.Equal(0f, Vector3.Dot(atRolledPoint.Tangent, atRolledPoint.Up), 3);
+        Assert.Equal(0f, Vector3.Dot(atRolledPoint.Right, atRolledPoint.Up), 3);
+        Assert.Equal(1f, atRolledPoint.Up.Length(), 3);
+    }
+
+    [Fact]
+    public void PointPitchAndYaw_SteerTheTangentAtThatPoint()
+    {
+        // Straight points along -Z with zero handles. Rotating the middle
+        // point pitched (around X, nose up) and yawed should steer the
+        // tangent there: the point's forward axis becomes the curve tangent.
+        var root = new GameRoot();
+        var world = root.CreateWorld("RailPitch");
+
+        var trackElement = new Element("Track");
+        world.AddElement(trackElement);
+        trackElement.AddComponent(new RailTrackComponent { Closed = false, Gauge = 1.435f });
+
+        Vector3[] positions =
+        {
+            new(0f, 0f, 0f),
+            new(0f, 0f, -20f),
+            new(0f, 0f, -40f),
+        };
+
+        // Pitch nose-up by 30 degrees around X, then yaw 20 degrees.
+        Quaternion pitched = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 30f * MathF.PI / 180f)
+                             * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 20f * MathF.PI / 180f);
+        // Composition above is for building the expected forward only; the
+        // element rotation itself is a single quaternion with both effects.
+        Vector3 expectedForward = Vector3.Transform(-Vector3.UnitZ, pitched);
+
+        for (int i = 0; i < positions.Length; i++)
+        {
+            var point = new Element($"Point{i}");
+            point.LocalTransform = new TRS(
+                positions[i],
+                i == 1 ? pitched : Quaternion.Identity,
+                Vector3.One);
+            point.AddComponent(new RailPointComponent());
+            trackElement.AddChild(point);
+        }
+
+        var track = trackElement.GetComponent<RailTrackComponent>()!;
+
+        RailFrame atPoint = track.Path.Sample(20f);
+        Assert.True(Vector3.Dot(atPoint.Tangent, expectedForward) > 0.99f,
+            $"pitched/yawed point should steer the tangent to its forward axis: tangent={atPoint.Tangent}, expected ~{expectedForward}");
+        Assert.True(atPoint.Tangent.Y > 0.2f,
+            $"pitch should climb through the point, tangent.Y={atPoint.Tangent.Y:F3}");
+
+        // Endpoints stay exactly on the authored point positions (the curved
+        // path is longer than the 40 m chord, so sample by path length).
+        AssertVec(new Vector3(0f, 0f, 0f), track.Path.Sample(0f).Position);
+        AssertVec(new Vector3(0f, 0f, -40f), track.Path.Sample(track.Path.Length).Position);
+    }
+
+    [Fact]
+    public void UpHintAndRollDegrees_StackInTheFrame()
+    {
+        // Hint tilts up 30 degrees around the -Z travel direction (negative
+        // around +Z); RollDegrees adds another 30 in the same rotational
+        // sense (positive rolls the right edge down).
+        Quaternion hintRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -30f * MathF.PI / 180f);
+        Vector3 hint = Vector3.Transform(Vector3.UnitY, hintRotation);
+
+        var path = RailPath.Create(new[]
+        {
+            new RailPathPoint(new Vector3(0f, 0f, 0f), Vector3.Zero, Vector3.Zero, RollDegrees: 30f, UpHint: hint),
+            new RailPathPoint(new Vector3(0f, 0f, -20f), Vector3.Zero, Vector3.Zero, RollDegrees: 30f, UpHint: hint),
+        }, closed: false);
+
+        RailFrame frame = path.Sample(10f);
+        Assert.True(MathF.Abs(frame.Up.Y - 0.5f) < 0.02f,
+            $"hint 30 + roll 30 should tilt up by 60 degrees (up.Y=0.5), got up={frame.Up}");
+        Assert.True(Vector3.Dot(frame.Tangent, frame.Up) > -0.001f && Vector3.Dot(frame.Tangent, frame.Up) < 0.001f,
+            $"frame must stay orthonormal, tangent·up={Vector3.Dot(frame.Tangent, frame.Up):F4}");
+    }
+
+    [Fact]
     public void TrackRender_GeneratesMeshAndRebuildsWhenAPointMoves()
     {
         var root = new GameRoot();

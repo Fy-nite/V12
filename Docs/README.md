@@ -44,6 +44,7 @@ and authoring tools.
 | `INTERACTION_AND_LAUNCHER.md` | Launcher and editor status: writable dynamic variables, media, sockets, computer, terminal, save state (JSON), media catalog/codex, launcher room scene, undo, world editor with authority and command networking, gizmo, grab sphere, snap surfaces |
 | `SCENE_SWITCHING.md` | Loading, focusing, hiding and unloading worlds; button-to-loading-to-game flow, player continuity, desktop/XR behaviour, and known gaps |
 | `VOXEL.md` | Deformable voxel planets: field, brushes, chunk meshing, performance, limits |
+| `AVATAR_PARTS.md` | Building avatar parts in Blender: per-part source contract, add/modify a part step by step, build, verify, troubleshoot |
 | `CHANGELOG.md` | Engine change history and migration notes |
 
 Other docs remain close to their code:

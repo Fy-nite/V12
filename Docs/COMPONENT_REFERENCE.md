@@ -281,6 +281,17 @@ Per-element render routing.
 |---|---|---|---|
 | `LayerMask` | uint | `RenderLayers.Default` | Views whose mask matches draw the element |
 | `ViewId` | long | `0` | `0` renders in every matching view |
+| `ExcludedViewIds` | list of long | empty | Views this element is hidden from; it still renders in every other matching view |
+
+`ExcludedViewIds` is the complement of `ViewId`: use it to hide one object
+from one camera (for example a player's own head from their first-person
+view) while a mirror or picture-in-picture view still shows it. The producer
+emits one draw item per remaining view with that view's id, so renderers need
+no new code. It applies to mesh and sprite draw items, the items that already
+honor `DrawItem.ViewId`; lights and particles are not view-routed. View ids are
+`RenderViewComponent` element ids and are remapped on world copy like `ViewId`.
+Picking (`SceneQuery`) is not view-routed, so an excluded element can still be
+hit-tested; the exclusion only affects drawing.
 
 ### `LocalViewOverrideComponent`
 
@@ -701,7 +712,8 @@ seat is a child with `SeatComponent`.
 | `LodFocusRadius` | float | `0` | Voxel planet detail radius around the car, metres; `0` uses the planet default |
 
 The owner needs a dynamic `PhysicsBodyComponent`, a `ColliderComponent` and a
-`RigidBodyComponent` (mass). Keep the chassis at the world root.
+`RigidBodyComponent` (mass). Builders place the chassis at the world root; the
+physics layer also supports a nested chassis (see `PhysicsBodyComponent`).
 
 `VehicleComponent` is `SimulationScope.Simulator`. It auto-adds
 `VehicleAuthorityComponent` (`Everywhere`) and `VehicleVisualComponent`

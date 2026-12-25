@@ -16,7 +16,9 @@ Anchors:
   min_x, max_x   sideways anchor (wrist on one side of a hand)
 
 A parts.json manifest is written to the output root with the sha256 prefix of
-every GLB already filled in, so there is no hashing by hand.
+every GLB already filled in, so there is no hashing by hand. A part's stamped
+"offset" (metres, bone space) is emitted as offsetX/Y/Z for the runtime to
+apply at assembly; it is deliberately not baked into the GLB.
 """
 
 import bpy
@@ -229,6 +231,12 @@ def export_part(part, out_root):
     }
     if part.get("rotation"):
         entry["rotationX"], entry["rotationY"], entry["rotationZ"] = part["rotation"]
+    # Offset (metres, bone space) is NOT baked into the GLB: the runtime
+    # applies manifest OffsetX/Y/Z at assembly (AvatarPartAttachmentComponent),
+    # so retuning placement is a stamp + manifest rebuild, no re-export.
+    offset = part.get("offset") or [0.0, 0.0, 0.0]
+    if any(abs(float(v)) > 0 for v in offset):
+        entry["offsetX"], entry["offsetY"], entry["offsetZ"] = (float(v) for v in offset)
     return entry
 
 
@@ -256,4 +264,5 @@ def main():
     print(f"\n{len(entries)} part(s) + manifest -> {manifest_path}")
 
 
-main()
+if __name__ == "__main__":
+    main()

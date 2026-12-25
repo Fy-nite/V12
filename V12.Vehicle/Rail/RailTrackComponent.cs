@@ -51,6 +51,9 @@ public sealed class RailTrackComponent : ComponentBase
     private Vector3[] _lastPositions = Array.Empty<Vector3>();
     private Vector3[] _lastTangentIn = Array.Empty<Vector3>();
     private Vector3[] _lastTangentOut = Array.Empty<Vector3>();
+    private Vector3[] _lastUps = Array.Empty<Vector3>();
+    private Vector3[] _lastForwards = Array.Empty<Vector3>();
+    private bool[] _lastOrientHandles = Array.Empty<bool>();
     private float[] _lastRoll = Array.Empty<float>();
     private bool _lastClosed;
     private bool _hasStamp;
@@ -95,11 +98,14 @@ public sealed class RailTrackComponent : ComponentBase
         {
             for (int i = 0; i < count; i++)
             {
-                ReadPoint(_points[i], out Vector3 position, out Vector3 tangentIn, out Vector3 tangentOut, out float roll);
+                ReadPoint(_points[i], out Vector3 position, out Vector3 tangentIn, out Vector3 tangentOut, out float roll, out Vector3 up, out Vector3 forward, out bool orientHandles);
                 if (position != _lastPositions[i]
                     || tangentIn != _lastTangentIn[i]
                     || tangentOut != _lastTangentOut[i]
-                    || roll != _lastRoll[i])
+                    || roll != _lastRoll[i]
+                    || up != _lastUps[i]
+                    || forward != _lastForwards[i]
+                    || orientHandles != _lastOrientHandles[i])
                 {
                     changed = true;
                     break;
@@ -115,19 +121,25 @@ public sealed class RailTrackComponent : ComponentBase
         _lastPositions = new Vector3[count];
         _lastTangentIn = new Vector3[count];
         _lastTangentOut = new Vector3[count];
+        _lastUps = new Vector3[count];
+        _lastForwards = new Vector3[count];
+        _lastOrientHandles = new bool[count];
         _lastRoll = new float[count];
 
         var pathPoints = new List<RailPathPoint>(count);
         for (int i = 0; i < count; i++)
         {
-            ReadPoint(_points[i], out Vector3 position, out Vector3 tangentIn, out Vector3 tangentOut, out float roll);
+            ReadPoint(_points[i], out Vector3 position, out Vector3 tangentIn, out Vector3 tangentOut, out float roll, out Vector3 up, out Vector3 forward, out bool orientHandles);
             _lastPositions[i] = position;
             _lastTangentIn[i] = tangentIn;
             _lastTangentOut[i] = tangentOut;
+            _lastUps[i] = up;
+            _lastForwards[i] = forward;
+            _lastOrientHandles[i] = orientHandles;
             _lastRoll[i] = roll;
 
             if (valid)
-                pathPoints.Add(new RailPathPoint(position, tangentIn, tangentOut, roll));
+                pathPoints.Add(new RailPathPoint(position, tangentIn, tangentOut, roll, up, forward, orientHandles));
         }
 
         if (!valid)
@@ -152,7 +164,10 @@ public sealed class RailTrackComponent : ComponentBase
         out Vector3 position,
         out Vector3 tangentIn,
         out Vector3 tangentOut,
-        out float roll)
+        out float roll,
+        out Vector3 up,
+        out Vector3 forward,
+        out bool orientHandles)
     {
         Matrix4x4 world = element.WorldTransform;
         position = world.Translation;
@@ -160,6 +175,21 @@ public sealed class RailTrackComponent : ComponentBase
         Quaternion rotation = Quaternion.Identity;
         if (Matrix4x4.Decompose(world, out _, out Quaternion decomposed, out _))
             rotation = decomposed;
+
+        // The point's world Y axis is its up hint: rotating the point around
+        // the track direction banks the frame there, even with zero handles.
+        up = Vector3.Transform(Vector3.UnitY, rotation);
+
+        // The point's world forward axis (-Z) steers the tangent at the point
+        // when handles are left zero - but only for points someone actually
+        // rotated. Unrotated (identity local rotation) builder/editor points
+        // keep straight segments between their positions, so a track running
+        // along +X is not bent toward -Z by a default forward hint.
+        forward = Vector3.Transform(-Vector3.UnitZ, rotation);
+        Quaternion localRotation = element.LocalTransform.Rotation;
+        orientHandles = localRotation != Quaternion.Identity
+                        && localRotation != default
+                        && localRotation.LengthSquared() > 1e-6f;
 
         var component = element.GetComponent<RailPointComponent>();
         if (component is null)

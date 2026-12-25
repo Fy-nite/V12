@@ -38,6 +38,16 @@ namespace V12.Skeletal.Components;
 [ComponentEntry("GAMEPLAY", "Skeletal Procedural Locomotion", SingleInstance = true, SortOrder = 10, Icon = "person-walking")]
 public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
 {
+    public SkeletalProceduralLocomotionComponent()
+    {
+        // The gait is presentation pose generated from the character's own
+        // (possibly replicated) root motion: every peer simulates it
+        // locally for remote characters, so remote avatars gait on peers
+        // that do not simulate them. The default Simulator scope would
+        // freeze every remote character at the reference pose.
+        SimulationScope = ComponentSimulationScope.Everywhere;
+    }
+
     private SkeletalManagerComponent? _manager;
     private SkeletonAsset? _boundAsset;
     private HumanoidRig? _rig;
@@ -53,11 +63,14 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
     private GaitResult _lastResult;
 
     private float _planarSpeed;
+    private float _forwardSpeed;
+    private float _lateralSpeed;
+    private float _verticalSpeed;
+    private float _seatedBlend;
     private float _turnRate;
     private Vector3 _previousPosition;
-    private bool _hasPosition;
-    private float _previousYaw;
-    private bool _hasYaw;
+    private Quaternion _previousRotation;
+    private bool _hasPrevious;
 
     public override string Name => "Skeletal Procedural Locomotion";
     public override string Description => "Generates walking and running from a humanoid rig, with no clips";
@@ -102,6 +115,9 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
     /// <summary>How far the pelvis settles while moving, as a fraction of leg length.</summary>
     public float HipDrop { get; set; } = 0.03f;
 
+    /// <summary>Extra pelvis dip on landing from a jump, as a fraction of leg length.</summary>
+    public float LandDip { get; set; } = 0.07f;
+
     /// <summary>Pelvis yaw with the stride, in degrees.</summary>
     public float HipYawDegrees { get; set; } = 5f;
 
@@ -142,6 +158,33 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
     /// <summary>True when a biped rig was bound and the gait is driving it.</summary>
     public bool IsReady => _rig is not null && _manager?.Asset is not null;
 
+    /// <summary>
+    /// When true the gait blends to the standing reference pose and stops
+    /// tracking movement, whatever the character's root is doing. For
+    /// states where walking must not play - a cutscene, being carried -
+    /// set by the owning game by any signal it likes. Smoothing in the
+    /// gait makes entry and exit gradual. For vehicle seats prefer
+    /// <see cref="Seated"/>, which also bends the legs into a chair pose.
+    /// </summary>
+    public bool SuppressMotion { get; set; }
+
+    /// <summary>
+    /// True while the character sits (vehicle seat, chair): travel speed
+    /// is ignored exactly as with <see cref="SuppressMotion"/>, and the
+    /// legs blend into a seated pose - hips flexed, knees bent, feet flat
+    /// - instead of standing straight through the seat. The owning game
+    /// sets this from its own seat state each frame.
+    /// </summary>
+    public bool Seated { get; set; }
+
+    /// <summary>
+    /// Head pitch in degrees, positive looking up, applied at the neck
+    /// bone. The owning game writes it from its camera/view rig (and
+    /// replicates it however it replicates the character); the gait
+    /// consumes it locally on every peer.
+    /// </summary>
+    public float HeadPitchDegrees { get; set; }
+
     /// <summary>Current smoothed speed, from the last solve.</summary>
     public float Speed => _lastResult.Speed;
 
@@ -166,8 +209,7 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
         _boundAsset = null;
         _rig = null;
         _gait.Reset();
-        _hasPosition = false;
-        _hasYaw = false;
+        _hasPrevious = false;
 
         base.OnDetach(worldElement);
     }
@@ -183,6 +225,10 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
         if (_manager?.Animator is null)
         {
             _planarSpeed = 0f;
+            _forwardSpeed = 0f;
+            _lateralSpeed = 0f;
+            _verticalSpeed = 0f;
+            _turnRate = 0f;
 
             // A character with no manager under it never poses. Say so once
             // instead of leaving a silent reference pose on screen.
@@ -272,8 +318,7 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
     {
         _rig = null;
         _gait.Reset();
-        _hasPosition = false;
-        _hasYaw = false;
+        _hasPrevious = false;
         _warnedNoRig = false;
         _groundCalibrated = false;
 
@@ -320,46 +365,74 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
         }
 
         Matrix4x4 world = owner.WorldTransform;
-        Vector3 position = world.Translation;
+        if (!Matrix4x4.Decompose(world, out _, out Quaternion rotation, out Vector3 position))
+        {
+            _planarSpeed = 0f;
+            _forwardSpeed = 0f;
+            _lateralSpeed = 0f;
+            _verticalSpeed = 0f;
+            _turnRate = 0f;
+            return;
+        }
 
-        if (SpeedOverride >= 0f)
+        if (SuppressMotion || Seated)
+        {
+            // Keep tracking the pose so lifting suppression does not read
+            // the suppressed travel as one huge step, but report no motion:
+            // the gait settles to standing (or seated) whatever carries
+            // the character - a vehicle at speed must not walk-cycle.
+            _planarSpeed = 0f;
+            _forwardSpeed = 0f;
+            _lateralSpeed = 0f;
+            _verticalSpeed = 0f;
+            _turnRate = 0f;
+        }
+        else if (SpeedOverride >= 0f)
         {
             _planarSpeed = SpeedOverride;
+            _forwardSpeed = SpeedOverride;
+            _lateralSpeed = 0f;
+            _verticalSpeed = 0f;
+            _turnRate = 0f;
         }
-        else if (_hasPosition && deltaTime > 1e-5f)
+        else if (_hasPrevious && deltaTime > 1e-5f)
         {
-            Vector3 delta = position - _previousPosition;
-            _planarSpeed = new Vector2(delta.X, delta.Z).Length() / deltaTime;
+            // Measure in the character's previous local frame, not world
+            // XZ: a gravity-aligned walker on a planet travels in every
+            // world axis, and only the local planar part is gait speed.
+            // Decomposed along the rig's forward/left so backpedalling
+            // and sidestepping step in the direction actually travelled.
+            Vector3 local = Vector3.Transform(
+                position - _previousPosition, Quaternion.Inverse(_previousRotation));
+
+            Vector3 modelForward = _rig?.Forward ?? -Vector3.UnitZ;
+            Vector3 modelLeft = _rig?.Left ?? -Vector3.UnitX;
+            _forwardSpeed = Vector3.Dot(local, modelForward) / deltaTime;
+            _lateralSpeed = Vector3.Dot(local, modelLeft) / deltaTime;
+            _verticalSpeed = Vector3.Dot(local, _rig?.Up ?? Vector3.UnitY) / deltaTime;
+            _planarSpeed = MathF.Sqrt(_forwardSpeed * _forwardSpeed + _lateralSpeed * _lateralSpeed);
+
+            Vector3 modelUp = _rig?.Up ?? Vector3.UnitY;
+            Vector3 previousForward = Vector3.Transform(modelForward, _previousRotation);
+            Vector3 forward = Vector3.Transform(modelForward, rotation);
+            Vector3 up = Vector3.Transform(modelUp, rotation);
+            float turnAngle = MathF.Atan2(
+                Vector3.Dot(Vector3.Cross(previousForward, forward), up),
+                Vector3.Dot(previousForward, forward));
+            _turnRate = turnAngle / deltaTime;
         }
         else
         {
             _planarSpeed = 0f;
-        }
-
-        _previousPosition = position;
-        _hasPosition = true;
-
-        Vector3 forward = _rig?.Forward ?? Vector3.UnitZ;
-        Vector3 worldForward = Vector3.TransformNormal(forward, world);
-        worldForward.Y = 0f;
-        float yaw = worldForward.LengthSquared() > 1e-8f
-            ? MathF.Atan2(worldForward.X, worldForward.Z)
-            : 0f;
-
-        if (_hasYaw && deltaTime > 1e-5f)
-        {
-            float delta = yaw - _previousYaw;
-            while (delta > MathF.PI) delta -= MathF.Tau;
-            while (delta < -MathF.PI) delta += MathF.Tau;
-            _turnRate = delta / deltaTime;
-        }
-        else
-        {
+            _forwardSpeed = 0f;
+            _lateralSpeed = 0f;
+            _verticalSpeed = 0f;
             _turnRate = 0f;
         }
 
-        _previousYaw = yaw;
-        _hasYaw = true;
+        _previousPosition = position;
+        _previousRotation = rotation;
+        _hasPrevious = true;
     }
 
     private void OnPoseUpdated(SkeletalManagerComponent manager)
@@ -374,11 +447,24 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
 
         CaptureSettings();
 
+        float dt = manager.LastDeltaTime;
+        if (dt > 0f)
+        {
+            float k = 1f - MathF.Exp(-8f * dt);
+            _seatedBlend += ((Seated ? 1f : 0f) - _seatedBlend) * k;
+        }
+
         var input = new GaitInput
         {
-            DeltaTime = manager.LastDeltaTime,
+            DeltaTime = dt,
             PlanarSpeed = _planarSpeed,
+            ForwardSpeed = _forwardSpeed,
+            LateralSpeed = _lateralSpeed,
+            HasMoveDirection = _rig is not null,
             TurnRate = _turnRate,
+            VerticalSpeed = _verticalSpeed,
+            SeatedBlend = _seatedBlend,
+            HeadPitchRad = HeadPitchDegrees * (MathF.PI / 180f),
         };
 
         SampleGround(manager, _rig, ref input);
@@ -407,6 +493,7 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
         _settings.HipBob = HipBob;
         _settings.HipSway = HipSway;
         _settings.HipDrop = HipDrop;
+        _settings.LandDip = LandDip;
         _settings.HipYawDegrees = HipYawDegrees;
         _settings.ArmSwingDegrees = ArmSwingDegrees;
         _settings.ArmRestDownDegrees = ArmRestDownDegrees;

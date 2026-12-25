@@ -48,6 +48,9 @@ public sealed class GaitSettings
     /// </summary>
     public float HipDrop { get; set; } = 0.07f;
 
+    /// <summary>Extra pelvis dip on landing from a jump, fraction of leg length.</summary>
+    public float LandDip { get; set; } = 0.07f;
+
     /// <summary>Pelvis yaw with the stride, in degrees.</summary>
     public float HipYawDegrees { get; set; } = 5f;
 

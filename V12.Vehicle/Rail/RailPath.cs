@@ -9,12 +9,24 @@ namespace V12.Vehicle.Rail;
 /// are Bezier handles stored as offsets from the point's position; when both are
 /// zero the two adjacent segments are straight lines. <see cref="RollDegrees"/>
 /// banks the track around its tangent (positive rolls the right edge down).
+/// <see cref="UpHint"/> is the point orientation's up axis: the frame up is
+/// interpolated from neighbouring hints (zero means world up), so rotating a
+/// point around the track direction banks the track there. <see cref="RollDegrees"/>
+/// is applied on top of the hint. <see cref="ForwardHint"/> with
+/// <see cref="OrientHandles"/> lets a rotated point steer the curve by
+/// orientation alone: any zero handle is derived from the forward axis
+/// (scaled to a third of the segment chord), so duplicating points and
+/// rotating each element bends the track with no handle editing. Explicit
+/// non-zero handles always win over the derived ones.
 /// </summary>
 public readonly record struct RailPathPoint(
     Vector3 Position,
     Vector3 TangentIn,
     Vector3 TangentOut,
-    float RollDegrees = 0f);
+    float RollDegrees = 0f,
+    Vector3 UpHint = default,
+    Vector3 ForwardHint = default,
+    bool OrientHandles = false);
 
 /// <summary>The rail's orthonormal frame at one position along the track.</summary>
 public readonly record struct RailFrame(
@@ -46,6 +58,7 @@ public sealed class RailPath
     {
         public bool Linear;
         public Vector3 P0, P1, P2, P3;
+        public Vector3 Up0, Up1;
         public float Roll0, Roll1;
         public float StartS;
         public float Length;
@@ -89,17 +102,24 @@ public sealed class RailPath
         {
             var a = points[i];
             var b = points[(i + 1) % count];
-            bool linear = a.TangentOut.LengthSquared() < 1e-8f && b.TangentIn.LengthSquared() < 1e-8f;
+            // Orientation-derived handles: a rotated point steers the curve
+            // with its forward axis when the authored handle is zero.
+            float chord = Vector3.Distance(a.Position, b.Position);
+            Vector3 tangentOut = DerivedHandle(a.TangentOut, a.ForwardHint, a.OrientHandles, chord);
+            Vector3 tangentIn = DerivedHandle(b.TangentIn, b.ForwardHint, b.OrientHandles, chord, incoming: true);
+            bool linear = tangentOut.LengthSquared() < 1e-8f && tangentIn.LengthSquared() < 1e-8f;
 
             var segment = new Segment
             {
                 Linear = linear,
                 P0 = a.Position,
-                P1 = a.Position + a.TangentOut,
-                P2 = b.Position + b.TangentIn,
+                P1 = a.Position + tangentOut,
+                P2 = b.Position + tangentIn,
                 P3 = b.Position,
                 Roll0 = a.RollDegrees * MathF.PI / 180f,
                 Roll1 = b.RollDegrees * MathF.PI / 180f,
+                Up0 = a.UpHint.LengthSquared() > 1e-10f ? Vector3.Normalize(a.UpHint) : Vector3.UnitY,
+                Up1 = b.UpHint.LengthSquared() > 1e-10f ? Vector3.Normalize(b.UpHint) : Vector3.UnitY,
                 StartS = total,
             };
 
@@ -265,6 +285,16 @@ public sealed class RailPath
         return MathF.Abs(delta);
     }
 
+    private static Vector3 DerivedHandle(Vector3 authored, Vector3 forwardHint, bool orientHandles, float chord, bool incoming = false)
+    {
+        if (authored.LengthSquared() > 1e-8f || !orientHandles || forwardHint.LengthSquared() < 1e-10f)
+            return authored;
+
+        Vector3 forward = Vector3.Normalize(forwardHint);
+        float length = MathF.Max(chord, 0f) / 3f;
+        return incoming ? -forward * length : forward * length;
+    }
+
     private float NormalizeS(float s)
     {
         if (Closed)
@@ -316,12 +346,22 @@ public sealed class RailPath
             ? Vector3.Normalize(derivative)
             : -Vector3.UnitZ;
 
-        Vector3 up0 = Vector3.UnitY - tangent * Vector3.Dot(Vector3.UnitY, tangent);
+        // Base up: interpolate the endpoint up hints (point orientation), then
+        // project perpendicular to the tangent. Zero hints were stored as
+        // world up at compile time, so unrotated points keep the old frame.
+        Vector3 hintedUp = segment.Up0 + (segment.Up1 - segment.Up0) * t;
+        if (hintedUp.LengthSquared() < 1e-6f)
+            hintedUp = Vector3.UnitY;
+
+        Vector3 up0 = hintedUp - tangent * Vector3.Dot(hintedUp, tangent);
         if (up0.LengthSquared() < 1e-6f)
         {
-            // A vertical segment has no "world up" to project: pick a stable
-            // perpendicular so the frame stays orthonormal.
-            up0 = Vector3.UnitX - tangent * Vector3.Dot(Vector3.UnitX, tangent);
+            // The hint is parallel to the tangent (a vertical segment with a
+            // world-up hint): fall back to projecting world up, then a stable
+            // perpendicular, so the frame stays orthonormal.
+            up0 = Vector3.UnitY - tangent * Vector3.Dot(Vector3.UnitY, tangent);
+            if (up0.LengthSquared() < 1e-6f)
+                up0 = Vector3.UnitX - tangent * Vector3.Dot(Vector3.UnitX, tangent);
         }
 
         up0 = Vector3.Normalize(up0);

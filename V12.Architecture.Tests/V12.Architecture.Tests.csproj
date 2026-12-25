@@ -20,6 +20,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The GLSL-to-Godot transpiler is pure text logic inside the Godot
+         project; link its source here so it can be tested without GodotSharp. -->
+    <Compile Include="..\NovaV2\NovaV2.Shared\Shaders\GlslToGodotTranspiler.cs" Link="GlslToGodotTranspiler.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="$(V12EngineProject)" />
     <ProjectReference Include="$(V12RenderingProject)" />
     <ProjectReference Include="$(V12SkeletalProject)" />
@@ -48,6 +54,7 @@
     <ProjectReference Include="..\V12-Samples\XRWhiteboard\XRWhiteboard.csproj" />
     <ProjectReference Include="..\V12-Samples\ToolTest\ToolTest.csproj" />
     <ProjectReference Include="..\tools\PrefabBaker\PrefabBaker.csproj" />
+    <ProjectReference Include="..\V12.Avatar\V12.Avatar.csproj" />
   </ItemGroup>
 
 </Project>

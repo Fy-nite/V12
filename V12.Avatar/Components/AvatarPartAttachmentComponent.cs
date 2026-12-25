@@ -29,6 +29,19 @@ namespace V12.Avatar.Components
     [ComponentEntry("AVATAR", "Avatar Part Attachment", SingleInstance = true, SortOrder = 20, Icon = "link")]
     public sealed class AvatarPartAttachmentComponent : ComponentBase
     {
+        public AvatarPartAttachmentComponent()
+        {
+            // The parts tree is rebuilt locally on every peer (see
+            // AvatarAssembler) and host elements created that way carry no
+            // authority assignment, so the default Simulator scope is
+            // host-simulated: on a client this never ticked and every part
+            // stayed stacked at the avatar origin (the host's body looked
+            // like a head on a blob), while on the host the client's body
+            // laid out correctly. Presentation only writes local, fake
+            // transforms, so it must run everywhere like AvatarComponent.
+            SimulationScope = ComponentSimulationScope.Everywhere;
+        }
+
         private SkeletalManagerComponent? _manager;
         private int _boneIndex = -1;
 

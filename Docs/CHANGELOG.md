@@ -5,6 +5,134 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### Avatar parts: per-part Blender sources for parallel contributor work
+
+- The monolithic authored avatar scene is split into one `.blend` per
+  part under `V12.Avatar/Source/parts/<folder>/<id>.blend`, with part
+  metadata stamped as the `v12_part` scene property, plus a linkable
+  `avatar_reference.blend` for context while editing. Different
+  contributors now edit different files in parallel; same-part edits
+  rebase-and-redo instead of colliding on one binary.
+- New tooling in `V12.Avatar/Tools/`: `split_parts.py` (monolith ->
+  per-part blends, monolith unmodified), `export_one.py` (one part ->
+  GLB + sorted `parts.json` upsert with fresh hash, loud failure token),
+  `stamp_part.py` (metadata for new parts), and `build_parts.ps1`
+  (build one part with `-Part <id>` or all). `export_parts.py`'s
+  `main()` is now `__main__`-guarded so the others can import it.
+- Generated part GLBs are committed under `V12.Avatar/Samples/parts/`.
+  Sources are origin-centred on their anchor point; exported geometry
+  bounds are identical to the monolith export (8 of 11 GLBs
+  byte-identical, 3 differ only in float rounding). A stamped `offset`
+  (metres, bone space) is emitted as manifest `offsetX/Y/Z` for the
+  runtime to apply at assembly, so placement fixes need no remodel.
+  Blends and part GLBs are
+  Git-LFS tracked via subtree `.gitattributes`. Contributor guide:
+  `V12.Avatar/Source/README.md`, full part-building walkthrough in
+  `Docs/AVATAR_PARTS.md`.
+
+### Shader reflection derivation, structured framing, Rockstar custom-shader parity
+
+- Canonical GLSL reflection (`parameters`/`textures`) is now derived from the
+  shader's `uniform` declarations by the new `GlslUniformScanner`
+  (`V12-Engine/Core/Rendering/`) at registration, in declaration order.
+  Hand-written manifest lists are still accepted but must match the
+  derivation exactly; arrays, uniform blocks, `layout(...)` and non
+  `sampler2D` samplers fail with line numbers. The registered version of a
+  canonical GLSL shader is a hash of its source (no manual bump). Paper's
+  five manifests dropped their duplicated reflection lists.
+- Pipeline framing moved out of the GLSL `// v12-render-mode:` comment into
+  structured manifest data (`framing`: `blend`, `cull`, `depthTest`,
+  `depthWrite`, `lit`), carried on `ShaderProgram.Framing` and copied into
+  `MaterialDesc` for custom gameplay materials. NovaV2's transpiler emits
+  Godot `render_mode` from it; the legacy comment still works for
+  code-created programs, and supplying both is an error. New
+  `BlendMode.PremultipliedAlpha` covers Paper's premultiplied UI blending.
+- Rockstar now binds custom surface-shader uniforms and samplers by
+  reflection name through per-material (and per-draw-override)
+  `R3D_LoadSurfaceShaderAlias` shader aliases, matching NovaV2's
+  per-material `ShaderMaterial` state. Unsupported source languages and
+  shader load failures are contract rejections on Rockstar instead of
+  silent fallbacks to the default material. Covered by derivation,
+  framing and transpiler tests in `V12.Architecture.Tests`; Rockstar
+  binding is compile-verified only (needs a windowed run).
+
+### Canonical GLSL shader authoring (`backends.glsl`, NovaV2 GLSL-to-Godot transpiler)
+
+- Shaders are now authored in one canonical V12 surface GLSL dialect (single
+  source, `void vertex()`/`void fragment()`, R3D built-in names such as
+  `POSITION`/`TEXCOORD`/`METALNESS`) that every backend accepts. Rockstar
+  passes it to R3D surface shaders verbatim; NovaV2 translates it to GDShader
+  in `CreateShader` via the new `GlslToGodotTranspiler`
+  (`NovaV2/NovaV2.Shared/Shaders/`), so games and paks never know which
+  backend consumed the shader. This reverses the GDShader-authoring decision
+  in `Docs/SHADERS.md`, which now documents the subset and mapping table.
+- `.v12shader` manifests reference their source by a top-level `glsl` path
+  to a sibling `.glsl` file (resolved relative to the manifest by
+  `ShaderAssetLoader`, or from the matching embedded resource by the owning
+  library), so shaders keep real file/LSP support instead of JSON-escaped
+  strings. `ShaderAssetRegistry` prefers that over the legacy inline
+  `backends` object (`glsl`/`godot_spatial`/`godot_canvas_item` source
+  strings, kept as deprecated fallback; NovaV2 still pass-through accepts
+  `GodotSpatial`/`GodotCanvasItem` programs). Pipeline framing was
+  originally a `// v12-render-mode:` GLSL comment; it is now structured
+  manifest data (see the entry above).
+- The transpiler rejects constructs outside the subset with line-numbered
+  errors instead of miscompiling: strict GLSL plumbing (`#version`,
+  `layout(...)`, `gl_Position`, `main()`), `light()`, wrong-stage or
+  helper-function built-in use, `TANGENT.w`, instancing/matrix built-ins
+  with no Godot equivalent, and R3D auto-fetch controls.
+- Paper's five built-in shaders (`paper`, `text`, `paper_world`,
+  `text_world`, `world_flat`) migrated from `godot_spatial` to canonical
+  GLSL (manifest version bumped to 2); the stale `paper.gdshader` copy is
+  removed. The world variants use direct local-space `POSITION` instead of
+  `world_vertex_coords` + `inverse(MODEL_MATRIX)`, which transpiles to the
+  same NovaV2 vertex math and is also correct on Rockstar. Covered by
+  `GlslToGodotTranspilerTests` and corpus assertions in
+  `V12.Architecture.Tests`.
+
+### Avatar first-person head hiding (`AvatarFirstPersonViewComponent`)
+
+- New `V12.Avatar` component that hides configured avatar slots (default
+  `Head,Face,Headwear`) from the local player's first-person views by writing
+  `RenderFilterComponent.ExcludedViewIds`. Mirrors and other views keep drawing
+  them, and hands, held items and the rest of the body are untouched because
+  only the listed slots are targeted.
+- Views resolve automatically to the active camera simulated by this peer, or
+  from an explicit `ViewIds` list. While an XR tracking service is registered
+  it falls back to deactivating the slots, because the headset camera owns that
+  view (`HideInXr`).
+- `WorldSession.IsSimulatedLocallyInTree` centralizes the ancestor-authority
+  walk now used by `LocalViewOverrideComponent` and the avatar component.
+
+### Per-view render exclusions (`RenderFilterComponent.ExcludedViewIds`)
+
+- `RenderFilterComponent` gained `ExcludedViewIds`: view element ids this
+  element is hidden from. Unlike `ViewId` (render in exactly one view), the
+  element keeps rendering in every other matching view, so one object can be
+  invisible to a player's first-person camera while a mirror or
+  picture-in-picture view still draws it.
+- `RenderableSnapshot` carries the exclusion list; `RenderViewFilter`
+  resolves it to the remaining views and `RenderFrameProducer` emits one draw
+  item per view with `DrawItem.ViewId` set. Renderers need no changes.
+- Applies to mesh and sprite draw items (the items that already honor
+  `ViewId`). Lights and particles are not view-routed. View ids remap on world
+  copy together with `ViewId`.
+
+### Engine networking upgraded to LiteNetLib 2.1.5
+
+- Bumped `V12-Engine/V12.csproj` from `LiteNetLib` 1.1.0 to 2.1.5. The engine
+  keeps the full multi-channel `NetManager` transport (`ChannelsCount = 3`:
+  reliable ordered lifecycle, sequenced state and raw voice) rather than the
+  simplified single-channel `LiteNetManager` API.
+- Updated for LiteNetLib 2's removal of `NetPeer.EndPoint`: `NetPeer` is itself
+  an `IPEndPoint` in 2.x, so host logs and endpoint checks use the peer directly,
+  and `RemoteMessage.EndPoint` snapshots `peer.Address`/`peer.Port` instead of
+  holding the live peer object. Wire helpers and paced-send comments now refer
+  to 2.x constants (`NetConstants.DefaultWindowSize` is still 64).
+- Networking and voice architecture tests pass on 2.1.5, covering host/client
+  snapshot exchange, scoped sync values, voice frames, delivery selection and
+  per-peer MTU escalation.
+
 ### Generic rail vehicles: dynamic carriages, derailing, couplings, drivable trains
 
 - Added `V12.Vehicle.Rail` (inside `V12.Vehicle`) as a generic guided-vehicle
@@ -65,6 +193,57 @@ All notable engine and tooling changes. The gameplay-facing rules live in
   earlier `AutoMainView` removal. `Tick` re-checks every 15 frames.
 - `TrainDemo` also releases any host `GameCamera` fallback before building
   its player, so the demo is correct even against a stale host binary.
+
+### Rail point rotation now banks the track frame
+
+- A rail point element's rotation previously only rotated its Bezier handles,
+  so with zero handles (straight segments) - or handles along the forward
+  axis - rotating a point did nothing at all. The point's world Y axis is now
+  passed through as an up hint (`RailPathPoint.UpHint`): the frame up is
+  interpolated from neighbouring hints and projected perpendicular to the
+  tangent, so rolling a point around the track direction banks the rail
+  there. `RollDegrees` stacks on top of the hint. Unrotated points keep the
+  exact previous world-up frame. `RailTrackComponent` change detection
+  includes the up hint, so a pure point rotation rebuilds the path and mesh.
+  Covered by `PointRotation_BanksTheTrackFrameAtThatPoint` and
+  `UpHintAndRollDegrees_StackInTheFrame`.
+- A rotated rail point now also steers the curve tangent, not just the bank:
+  any handle left at zero is derived from the point's forward axis scaled to
+  a third of the segment chord (`RailPathPoint.ForwardHint` /
+  `OrientHandles`, set by `RailTrackComponent` for points with a non-identity
+  local rotation). Pitching a point climbs/dives through it and yawing
+  steers, so a coaster can be laid out by duplicating point elements in
+  order and rotating each one, with no handle editing. Unrotated points keep
+  straight segments between their positions, and explicit handles always
+  win. Covered by `PointPitchAndYaw_SteerTheTangentAtThatPoint`.
+
+### Physics bodies work nested, not just at the world root
+
+- `PhysicsLocomotionSystem` no longer assumes `PhysicsBodyComponent` elements
+  sit at the world root. Primitive colliders are created at world scale (a
+  1 m box under a 2x group now simulates as a 2 m box instead of resting at
+  half height), in the normal, socket-suspended and replicated-follower
+  creation paths alike.
+- A nested dynamic body rides authored motion of its parent chain: when the
+  nearest body-bearing ancestor is a pure transform group or a
+  static/kinematic element, the parent delta since the last tick is applied
+  to the body pose so parent motion is no longer silently cancelled by the
+  local write-back. Carry is positional (velocity is not injected, which
+  would double-integrate against next tick's carry), so a carried body's
+  reported velocity excludes parent motion while the parent moves. Under a
+  dynamic ancestor the body stays independent physics - use a joint to
+  follow it.
+- `ContinuousKinematicMotion` movers now publish step velocity while nested
+  (previously only root elements took the velocity-driven path and nested
+  movers were teleported), and the legacy kinematic + `LocomotionComponent`
+  character mapping no longer requires a root element. The character branch
+  also restores the authored *world* rotation to the backend instead of the
+  parent-local rotation.
+- `PhysicsBodyComponent` documentation no longer tells authors to keep
+  simulated bodies at the world root; the remaining unsupported layout is a
+  sheared/mirrored ancestor. Covered by `NestedPhysicsBodyTests` (spawn
+  under a rotated parent, scaled-parent collider size, moving-parent carry,
+  nested continuous kinematic velocity, nested legacy character).
 
 ### Parked cars hold on slopes; empty braked cars no longer map into reverse
 

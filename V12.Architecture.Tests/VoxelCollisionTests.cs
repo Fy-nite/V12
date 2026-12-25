@@ -557,6 +557,218 @@ public sealed class VoxelCollisionTests
         Assert.True(anchor.IsLodFocusActive);
     }
 
+    /// <summary>
+    /// The EcoVR player is a dynamic capsule, not a character controller, and
+    /// the voxel shell is a one-sided triangle mesh. A dynamic body falling from
+    /// the scene's spawn height must still be caught by the terrain; a
+    /// character controller's own sweep does not prove that.
+    /// </summary>
+    [Theory]
+    [InlineData(25f)]
+    [InlineData(45f)]
+    [InlineData(120f)]
+    public void DynamicCapsule_Lands_OnVoxelTerrain(float spawnY)
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        root.PhysicsBackend!.Gravity = Vector3.Zero;
+        root.Initialize();
+
+        var world = new World("VoxelDynamic") { TickingEnabled = true };
+
+        var planetElement = new Element("Planet");
+        var planet = new VoxelPlanetComponent
+        {
+            Radius = 20f,
+            VoxelSize = 1f,
+            ChunkCells = 8,
+            NoiseAmplitude = 0f,
+            CrustThickness = 2f,
+            DetailDistance = 16f,
+            ViewDistance = 48f,
+            MaxLoadedChunks = 512,
+            ChunksPerTick = 64,
+            SelectionInterval = 0.05f,
+            AutoViewpoint = false,
+            Focus = new Vector3(0f, 20f, 0f),
+        };
+        planetElement.AddComponent(planet);
+        var collider = new VoxelColliderComponent
+        {
+            CollisionRadius = 12f,
+            BodiesPerTick = 16,
+        };
+        planetElement.AddComponent(collider);
+        planetElement.AddComponent(new GravitySourceComponent
+        {
+            Mu = 9.81f * 20f * 20f,
+            SurfaceRadius = 20f,
+        });
+        world.AddElement(planetElement);
+
+        var playerElement = new Element("Player");
+        playerElement.LocalTransform = new TRS(new Vector3(0f, spawnY, 0f));
+        playerElement.AddComponent(new RigidBodyComponent
+        {
+            Mass = 75f,
+            GravityScale = 1f,
+            CanSleep = false,
+        });
+        playerElement.AddComponent(new ColliderComponent(MeshShape.Capsule, 0.7f, 1.8f, 0.7f));
+        var bodyComponent = new PhysicsBodyComponent
+        {
+            BodyType = PhysicsBodyType.Dynamic,
+            GravityScale = 1f,
+            LockRotation = true,
+            GroundProbeDistance = 1.2f,
+        };
+        playerElement.AddComponent(bodyComponent);
+        world.AddElement(playerElement);
+
+        var session = root.WorldManager.OpenWorld(world, focus: true);
+        try
+        {
+            for (int i = 0; i < 900; i++)
+                root.FixedUpdate(1f / 60f);
+
+            Assert.NotNull(bodyComponent.Body);
+            float y = bodyComponent.Body!.Position.Y;
+            Assert.True(y > 19f, $"dynamic capsule fell through the planet (y={y:F2}, spawn={spawnY})");
+        }
+        finally
+        {
+            root.CloseWorld(session);
+        }
+    }
+
+    /// <summary>
+    /// A joined client simulates only the elements delegated to it, but its
+    /// terrain must still stream under its own rig. The planet pumps from
+    /// <c>GameRoot.OnFixedUpdate</c> rather than the per-element tick gate, so a
+    /// host-owned replica planet keeps following the client's viewpoint after
+    /// the session turns Remote. Without that, the player walks (or falls) off
+    /// the shell it warmed up with and drops through the planet.
+    /// </summary>
+    [Fact]
+    public void Client_KeepsStreamingTerrainUnderItsRig_AfterJoining()
+    {
+        var root = new GameRoot();
+        BasicRegistry.RegisterAll(root);
+        root.PhysicsBackend!.Gravity = Vector3.Zero;
+        root.Initialize();
+
+        var world = new World("ClientVoxel") { TickingEnabled = true };
+
+        var planetElement = new Element("Planet");
+        var planet = new VoxelPlanetComponent
+        {
+            Radius = 20f,
+            VoxelSize = 1f,
+            ChunkCells = 8,
+            NoiseAmplitude = 0f,
+            CrustThickness = 2f,
+            DetailDistance = 16f,
+            ViewDistance = 48f,
+            MaxLoadedChunks = 512,
+            ChunksPerTick = 64,
+            SelectionInterval = 0.05f,
+            AutoViewpoint = true,
+        };
+        planetElement.AddComponent(planet);
+        var collider = new VoxelColliderComponent
+        {
+            CollisionRadius = 12f,
+            BodiesPerTick = 16,
+        };
+        planetElement.AddComponent(collider);
+        planetElement.AddComponent(new GravitySourceComponent
+        {
+            Mu = 9.81f * 20f * 20f,
+            SurfaceRadius = 20f,
+        });
+        world.AddElement(planetElement);
+
+        var playerElement = new Element("Player") { Uid = Guid.NewGuid() };
+        playerElement.LocalTransform = new TRS(new Vector3(0f, 25f, 0f));
+        playerElement.AddComponent(new RigidBodyComponent
+        {
+            Mass = 75f,
+            GravityScale = 1f,
+            CanSleep = false,
+        });
+        playerElement.AddComponent(new ColliderComponent(MeshShape.Capsule, 0.7f, 1.8f, 0.7f));
+        var bodyComponent = new PhysicsBodyComponent
+        {
+            BodyType = PhysicsBodyType.Dynamic,
+            GravityScale = 1f,
+            LockRotation = true,
+            GroundProbeDistance = 1.2f,
+        };
+        playerElement.AddComponent(bodyComponent);
+        world.AddElement(playerElement);
+
+        var session = root.WorldManager.OpenWorld(world, focus: true);
+        try
+        {
+            // Local warm-up before connecting: the window a real client has
+            // between loading the scene and joining.
+            for (int i = 0; i < 120; i++)
+                root.FixedUpdate(1f / 60f);
+
+            Assert.NotEmpty(planet.GetLoadedChunkKeys());
+
+            // The client joins: the world becomes a replica and the only
+            // element it simulates is its own rig (assigned after the welcome).
+            session.HiddenPolicy = HiddenWorldPolicy.NetworkOnly;
+            session.KeepStale = true;
+            session.Authority = WorldAuthority.Remote;
+            session.LocalPlayerId = 7;
+            session.Authorities.Assign(world, playerElement, session.LocalPlayerId);
+            Assert.True(session.IsSimulatedLocally(playerElement),
+                "the client simulates its own rig");
+
+            // The welcome drops the rig on the far side of the planet, away
+            // from the shell the client warmed up with.
+            Assert.NotNull(bodyComponent.Body);
+            bodyComponent.Body!.Position = new Vector3(0f, -25f, 0f);
+            bodyComponent.Body.LinearVelocity = Vector3.Zero;
+
+            for (int i = 0; i < 600; i++)
+                root.FixedUpdate(1f / 60f);
+
+            Vector3 playerPosition = bodyComponent.Body.Position;
+
+            Assert.True(
+                Vector3.Distance(planet.Viewpoint, playerPosition) < 8f,
+                $"the planet should keep following the client rig, view={planet.Viewpoint}, player={playerPosition}");
+
+            int level0NearPlayer = 0;
+            foreach (VoxelChunkKey key in planet.GetLoadedChunkKeys())
+            {
+                if (key.Level != 0)
+                    continue;
+
+                float size = key.Size(planet.Terrain!.Settings);
+                Vector3 center = key.Origin(planet.Terrain.Settings) + new Vector3(size * 0.5f);
+                if (Vector3.Distance(center, playerPosition) <= 24f)
+                    level0NearPlayer++;
+            }
+
+            Assert.True(level0NearPlayer > 0,
+                $"the client should stream level-0 chunks under its rig, view={planet.Viewpoint}, player={playerPosition}");
+            Assert.True(collider.BodyCount > 0, "near chunks produced static bodies");
+
+            Assert.True(playerPosition.Length() > 19f,
+                $"the client player fell through the planet (pos={playerPosition})");
+            Assert.True(bodyComponent.Body.IsOnFloor,
+                $"the client player is standing on terrain (pos={playerPosition})");
+        }
+        finally
+        {
+            root.CloseWorld(session);
+        }
+    }
+
     private static Vector3 Vec(VoxelMeshData data, uint index) => new(
         (float)data.Positions[index * 3],
         (float)data.Positions[index * 3 + 1],

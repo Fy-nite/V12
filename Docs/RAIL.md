@@ -98,7 +98,9 @@ RailCarriageInstance car = world.SpawnCarriage(preset, track, distance, name = n
 RailTrainInstance train = world.SpawnTrain(track, startDistance, cars = null, name = "Train", couplerGap = 0.5f);
 ```
 
-`SpawnCarriage` makes a root dynamic body with a box collider, a visual body
+`SpawnCarriage` makes a dynamic body (a root element in builder output; the
+physics layer also supports nested bodies, so a hand-authored carriage may sit
+under a consist group element) with a box collider, a visual body
 box, two guide points at the bottom under the bogies, a coupler, and (when the
 preset has them) a motor and driver seat. Carriage presets live in
 `RailCarriagePreset`:
@@ -131,10 +133,21 @@ the first tick.
 
 - Each point is an ordinary element; its `WorldTransform` position is the point.
 - `TangentIn` and `TangentOut` are Bezier handles as offsets from the point in
-  the point element's local space. Both zero makes the two adjacent segments
-  straight lines.
-- `RollDegrees` banks that point around the track tangent; roll is interpolated
-  along the segment. This is what will let banked curves and inversions work.
+  the point element's local space. Both zero on an unrotated point makes the
+  adjacent segments straight lines between positions. Rotating a point yaws/
+  pitches these handles, and a rotated point also derives any handle left at
+  zero from its forward axis (a third of the segment chord): duplicating
+  points in order and rotating each element bends the track by orientation
+  alone - pitch climbs/dives, yaw steers - which is the natural way to lay
+  out a coaster drop or loop top-to-bottom. Explicit non-zero handles always
+  override the derived ones for advanced curve work.
+- The point element's rotation also banks the track: its world Y axis is the
+  frame up hint at that point (projected perpendicular to the tangent and
+  interpolated along the segment), so rolling a point around the track
+  direction tilts the rail frame there even with zero handles.
+- `RollDegrees` adds bank on top of the orientation hint around the track
+  tangent; roll is interpolated along the segment. This is what will let
+  banked curves and inversions work.
 - `Closed` connects the last point back to the first.
 - `Gauge` is the nominal rail spacing; it also drives the generated mesh and
   the default carrier gauge.

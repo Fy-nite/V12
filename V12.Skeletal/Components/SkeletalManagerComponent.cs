@@ -291,41 +291,77 @@ public class SkeletalManagerComponent : ComponentBase, IDisposable
                 return;
             }
 
-            foreach (string warning in asset.Warnings)
-                GameRoot.Log?.Warning("[SkeletalManager] {Warning}", warning);
-
-            _asset = asset;
-            _boneParents = asset.BoneParents.ToArray();
-            _inverseBindPoses = asset.InverseBindPoses.ToArray();
-            _boneLocals = new Matrix4x4[asset.BoneCount];
-            for (int i = 0; i < _boneLocals.Length; i++)
-                _boneLocals[i] = asset.ReferenceLocals[i];
-
-            _animator = SkeletalBackends.Resolve(Backend).Create(asset);
-            CopyPose();
-
-            GameRoot.Log?.Information(
-                "[SkeletalManager] '{Asset}': {Bones} bones, {Clips} clip(s), height {Height:F2}, feet offset {Offset:F2}, backend {Backend}",
-                _assetPath,
-                asset.BoneCount,
-                asset.Clips.Count,
-                asset.Height,
-                asset.GroundOffset,
-                _animator.GetType().Name);
-
-            string? initial = !string.IsNullOrWhiteSpace(PlayOnLoad)
-                ? PlayOnLoad
-                : AutoPlay && asset.Clips.Count > 0
-                    ? asset.Clips[0].Name
-                    : null;
-
-            if (initial is not null)
-                Play(initial, LoopOnLoad);
+            InstallAsset(asset, _assetPath ?? "asset");
         }
         finally
         {
             _rebuilding = false;
         }
+    }
+
+    /// <summary>
+    /// Installs an already-loaded asset instead of loading <see cref="AssetPath"/>.
+    /// This is the hook for points-only rigs built in code (a synthetic
+    /// skeleton with no clips and no mesh): the animator holds the
+    /// reference pose and pose stages - procedural gait, IK - own the
+    /// result from there. Replaces any current asset and animator.
+    /// </summary>
+    public void SetAsset(SkeletonAsset asset)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        if (_rebuilding)
+            return;
+
+        _rebuilding = true;
+        try
+        {
+            _animator?.Dispose();
+            _animator = null;
+            _asset = null;
+            _boneLocals = Array.Empty<Matrix4x4>();
+            _inverseBindPoses = Array.Empty<Matrix4x4>();
+            _boneParents = Array.Empty<int>();
+
+            InstallAsset(asset, asset.SourcePath ?? _assetPath ?? "synthetic");
+        }
+        finally
+        {
+            _rebuilding = false;
+        }
+    }
+
+    private void InstallAsset(SkeletonAsset asset, string label)
+    {
+        foreach (string warning in asset.Warnings)
+            GameRoot.Log?.Warning("[SkeletalManager] {Warning}", warning);
+
+        _asset = asset;
+        _boneParents = asset.BoneParents.ToArray();
+        _inverseBindPoses = asset.InverseBindPoses.ToArray();
+        _boneLocals = new Matrix4x4[asset.BoneCount];
+        for (int i = 0; i < _boneLocals.Length; i++)
+            _boneLocals[i] = asset.ReferenceLocals[i];
+
+        _animator = SkeletalBackends.Resolve(Backend).Create(asset);
+        CopyPose();
+
+        GameRoot.Log?.Information(
+            "[SkeletalManager] '{Asset}': {Bones} bones, {Clips} clip(s), height {Height:F2}, feet offset {Offset:F2}, backend {Backend}",
+            label,
+            asset.BoneCount,
+            asset.Clips.Count,
+            asset.Height,
+            asset.GroundOffset,
+            _animator.GetType().Name);
+
+        string? initial = !string.IsNullOrWhiteSpace(PlayOnLoad)
+            ? PlayOnLoad
+            : AutoPlay && asset.Clips.Count > 0
+                ? asset.Clips[0].Name
+                : null;
+
+        if (initial is not null)
+            Play(initial, LoopOnLoad);
     }
 
     private void CopyPose()

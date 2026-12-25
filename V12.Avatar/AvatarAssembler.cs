@@ -46,6 +46,14 @@ namespace V12.Avatar
     /// ~1.75 m avatar; they line up with the part sizes the exporter produces
     /// (head 0.5 tall, body block 0.5, and so on).
     ///
+    /// The frame faces -Z, the engine's forward (<c>PlayerRigComponent</c>,
+    /// cameras): the left hand/shoe sit at -X, the face plate at -Z. Blender
+    /// parts are authored facing +Z (eyes, shoe toe), so every placement
+    /// carries a 180-degree yaw that turns the geometry into this frame, and
+    /// an avatar element can copy the rig rotation unchanged. Hands keep
+    /// their pitch instead: pitch 180 already turns the +Y fingers down and
+    /// the +Z palm to -Z.
+    ///
     /// Once a real <see cref="SkeletalManagerComponent"/> is present the bone
     /// path takes over and this table is ignored.
     /// </summary>
@@ -61,30 +69,35 @@ namespace V12.Avatar
             float leg = p?.LegLength ?? 1f;
             float arm = p?.ArmLength ?? 1f;
 
+            // Facing -Z (see class notes): yaw 180 turns the +Z-authored
+            // geometry around.
+            var turn = new System.Numerics.Vector3(0f, 180f, 0f);
+
             return slot switch
             {
                 // Hips: the shared seat of the body block and the waistband.
-                AvatarSlot.Body => (new(0f, 0.625f * leg, 0f), default),
-                AvatarSlot.Bottom => (new(0f, 0.625f * leg, 0f), default),
+                AvatarSlot.Body => (new(0f, 0.625f * leg, 0f), turn),
+                AvatarSlot.Bottom => (new(0f, 0.625f * leg, 0f), turn),
 
                 // Chest: the shirt hangs from its hem, overlapping the body top.
-                AvatarSlot.Top => (new(0f, 1.09f * leg, 0f), default),
+                AvatarSlot.Top => (new(0f, 1.09f * leg, 0f), turn),
 
                 // Neck.
-                AvatarSlot.Head => (new(0f, 1.25f * leg, 0f), default),
-                AvatarSlot.Headwear => (new(0f, 1.84f * leg, 0f), default),
-                AvatarSlot.Face => (new(0f, 1.55f * leg, 0.25f), default),
+                AvatarSlot.Head => (new(0f, 1.25f * leg, 0f), turn),
+                AvatarSlot.Headwear => (new(0f, 1.84f * leg, 0f), turn),
+                AvatarSlot.Face => (new(0f, 1.55f * leg, -0.25f), turn),
 
-                // Wrists, rotated so the fingers hang down (the GLB's fingers
-                // point +Y, so pitch 180 puts them along -Y).
-                AvatarSlot.HandLeft => (new(0.375f * arm, 1.15f, 0f), new(180f, 0f, 0f)),
-                AvatarSlot.HandRight => (new(-0.375f * arm, 1.15f, 0f), new(180f, 0f, 0f)),
+                // Wrists: left is -X when facing -Z. Pitch 180 hangs the
+                // fingers down (the GLB's fingers point +Y) and puts the
+                // palm on the -Z face in the same move.
+                AvatarSlot.HandLeft => (new(-0.375f * arm, 1.15f, 0f), new(180f, 0f, 0f)),
+                AvatarSlot.HandRight => (new(0.375f * arm, 1.15f, 0f), new(180f, 0f, 0f)),
 
                 // Soles on the floor.
-                AvatarSlot.ShoeLeft => (new(0.2f, 0f, 0f), default),
-                AvatarSlot.ShoeRight => (new(-0.2f, 0f, 0f), default),
+                AvatarSlot.ShoeLeft => (new(-0.2f, 0f, 0f), turn),
+                AvatarSlot.ShoeRight => (new(0.2f, 0f, 0f), turn),
 
-                _ => (System.Numerics.Vector3.Zero, default),
+                _ => (System.Numerics.Vector3.Zero, turn),
             };
         }
     }
@@ -103,6 +116,15 @@ namespace V12.Avatar
         public const string ContainerName = "AvatarParts";
         public const string PartPrefix = "AvatarPart_";
 
+        /// <summary>Name of the tracked-head proxy element under the avatar.</summary>
+        public const string HeadProxyName = "HeadProxy";
+
+        /// <summary>Name of the tracked-left-hand proxy element under the avatar.</summary>
+        public const string LeftHandProxyName = "LeftHandProxy";
+
+        /// <summary>Name of the tracked-right-hand proxy element under the avatar.</summary>
+        public const string RightHandProxyName = "RightHandProxy";
+
         /// <summary>
         /// (Re)assemble <paramref name="owner"/> from <paramref name="definition"/>.
         /// Returns the created part elements, in slot order.
@@ -111,7 +133,14 @@ namespace V12.Avatar
             IWorldElement owner,
             AvatarDefinition definition,
             AvatarLibrary library,
-            SkeletalManagerComponent? manager = null)
+            SkeletalManagerComponent? manager = null,
+            bool proceduralSkeleton = false,
+            float proceduralWalkSpeed = 1.4f,
+            float proceduralRunSpeed = 4.2f,
+            float proceduralArmRestDownDegrees = 55f,
+            float proceduralHipDrop = 0.06f,
+            float proceduralWalkCycleTime = 1.0f,
+            float proceduralRunCycleTime = 0.62f)
         {
             var built = new List<Element>();
             if (owner == null || definition == null || library == null) return built;
@@ -123,7 +152,27 @@ namespace V12.Avatar
             if (container == null)
             {
                 container = new Element(ContainerName);
+                // Rebuilt locally on every peer from the replicated definition:
+                // never save it and never send it over the wire, or each peer's
+                // build would replicate on top of everyone else's.
+                container.AddComponent(new NonPersistentComponent());
                 owner.AddChild(container);
+            }
+
+            // Points-only procedural rig: assigned locally on this peer
+            // (the container never replicates) when no authored manager
+            // exists. Parts below then follow bones instead of the
+            // rig-less static layout.
+            if (manager == null && proceduralSkeleton)
+            {
+                EnsureProxy(owner, HeadProxyName);
+                EnsureProxy(owner, LeftHandProxyName);
+                EnsureProxy(owner, RightHandProxyName);
+
+                manager = CreateProceduralRig(container, definition.Proportions,
+                    proceduralWalkSpeed, proceduralRunSpeed,
+                    proceduralArmRestDownDegrees, proceduralHipDrop,
+                    proceduralWalkCycleTime, proceduralRunCycleTime);
             }
 
             foreach (var child in container.Children.ToArray())
@@ -179,7 +228,14 @@ namespace V12.Avatar
                     Bone = string.IsNullOrWhiteSpace(part.AnchorBone) ? AvatarSlotBones.For(slot) : part.AnchorBone,
                     Fit = ResolveFit(slot, partRef),
                     Offset = new System.Numerics.Vector3(part.OffsetX, part.OffsetY, part.OffsetZ),
-                    RotationDegrees = new System.Numerics.Vector3(part.RotationX, part.RotationY, part.RotationZ),
+                    // A part's rotation is authored in bone space (the
+                    // exporter's right-hand mirror is rotationZ 180 there).
+                    // In the rig-less frame the slot layout above owns the
+                    // orientation outright; applying the bone-space rotation
+                    // on top put the right hand's fingers pointing up.
+                    RotationDegrees = manager == null
+                        ? default
+                        : new System.Numerics.Vector3(part.RotationX, part.RotationY, part.RotationZ),
                     Scale = part.Scale * (partRef.Scale <= 0f ? 1f : partRef.Scale) * ScaleForSlot(definition, slot),
 
                     // No armature: place the part at its slot joint directly.
@@ -202,6 +258,109 @@ namespace V12.Avatar
             }
 
             return built;
+        }
+
+        /// <summary>
+        /// Assigns (or refreshes) the points-only procedural rig on the
+        /// parts container: a synthetic canonical skeleton driven by
+        /// procedural locomotion. Runs locally on every peer - the
+        /// container is non-persistent - and both components tick
+        /// everywhere, because the gait pose is presentation generated
+        /// from the avatar's replicated root motion; remote avatars must
+        /// gait on peers that do not simulate them. The locomotion
+        /// component is added first (manager preset) so measurement runs
+        /// before the manager copies the pose in their shared tick.
+        /// </summary>
+        public static SkeletalManagerComponent CreateProceduralRig(
+            IWorldElement container,
+            AvatarProportions? proportions,
+            float walkSpeed,
+            float runSpeed,
+            float armRestDownDegrees,
+            float hipDrop,
+            float walkCycleTime = 1.0f,
+            float runCycleTime = 0.62f)
+        {
+            // Rebuilds (definition/proportion changes) reuse the rig
+            // already on the container; only the skeleton is refreshed.
+            if (container.GetComponent<SkeletalManagerComponent>() is { } existing)
+            {
+                existing.SetAsset(AvatarSkeleton.Create(proportions));
+                return existing;
+            }
+
+            var manager = new SkeletalManagerComponent
+            {
+                SimulationScope = ComponentSimulationScope.Everywhere,
+            };
+            var locomotion = new SkeletalProceduralLocomotionComponent
+            {
+                Manager = manager,
+                WalkSpeed = walkSpeed,
+                RunSpeed = runSpeed,
+                WalkCycleTime = walkCycleTime,
+                RunCycleTime = runCycleTime,
+                ArmRestDownDegrees = armRestDownDegrees,
+                HipDrop = hipDrop,
+                MaxReachFraction = 0.99f,
+            };
+
+            // Neck IK toward the tracked-head proxy only: arms are the
+            // reach-limited arm IK's job, and the avatar root must not be
+            // yawed or rescaled here (replication owns the root, the
+            // skeleton is already sized). Pose stages run on every peer
+            // through the manager, so all of it is Everywhere.
+            //
+            // The IK starts with NO target on purpose: the pose driver
+            // assigns the proxy only while a head is actually tracked.
+            // An untracked proxy sits at the avatar origin, and solving
+            // toward it would fold the neck chain down to the feet.
+            var neckIk = new SkeletalIKComponent
+            {
+                Manager = manager,
+                HeadChain = "Spine,Chest,Neck,Head",
+                LeftHandChain = null,
+                RightHandChain = null,
+                HeadTargetElement = null,
+                HeadTargetName = "",
+                FaceHeadYaw = false,
+                AutoScaleToHead = false,
+                MinimumTargetHeight = float.NegativeInfinity,
+                SimulationScope = ComponentSimulationScope.Everywhere,
+            };
+            var armIk = new AvatarArmIkComponent
+            {
+                // Model space faces -Z: elbows bend down and back (+Z).
+                LeftPole = new System.Numerics.Vector3(-0.3f, -1f, 0.25f),
+                RightPole = new System.Numerics.Vector3(0.3f, -1f, 0.25f),
+                SimulationScope = ComponentSimulationScope.Everywhere,
+            };
+
+            container.AddComponent(new AvatarPoseDriverComponent());
+            container.AddComponent(locomotion);
+            container.AddComponent(neckIk);
+            container.AddComponent(armIk);
+            container.AddComponent(manager);
+            manager.SetAsset(AvatarSkeleton.Create(proportions));
+            return manager;
+        }
+
+        /// <summary>
+        /// Finds or creates a tracked-pose proxy element directly under
+        /// the avatar element. Proxies are ordinary replicated elements
+        /// (not in the non-persistent parts container): the owner writes
+        /// tracked poses into them and the transforms replicate, so every
+        /// peer solves IK against the same targets. Reused when a
+        /// snapshot already brought one across.
+        /// </summary>
+        private static IWorldElement EnsureProxy(IWorldElement owner, string name)
+        {
+            if (owner.FindChildByName(name) is { } existing)
+                return existing;
+
+            var proxy = new Element(name) { Uid = Guid.NewGuid() };
+            owner.AddChild(proxy);
+            return proxy;
         }
 
         /// <summary>A definition may set a per-part fit; when it leaves the

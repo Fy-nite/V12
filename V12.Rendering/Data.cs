@@ -383,7 +383,7 @@ public enum BlendMode
     Additive,
     Multiply,
     Cutout,
-
+    PremultipliedAlpha,
 }
 
 public enum CullMode
@@ -511,6 +511,19 @@ public sealed record ShaderReflection(
         Array.Empty<VertexAttribute>());
 }
 
+/// <summary>
+/// Renderer-agnostic pipeline framing for a custom shader: how the surface
+/// blends, culls and depth-tests. Backends translate this into their own
+/// pipeline state (Godot `render_mode`, R3D material fields); it is never
+/// backend vocabulary in the authored shader.
+/// </summary>
+public readonly record struct ShaderFraming(
+    BlendMode Blend = BlendMode.Opaque,
+    CullMode Cull = CullMode.Back,
+    bool DepthTest = true,
+    bool DepthWrite = true,
+    bool Lit = true);
+
 public readonly record struct ShaderProgram(
     BuiltInShader BuiltIn = BuiltInShader.None,
     ReadOnlyMemory<byte> VertexSpirV = default,
@@ -518,7 +531,8 @@ public readonly record struct ShaderProgram(
     ShaderReflection? Reflection = null,
     string? AssetUri = null,
     string? Source = null,
-    ShaderSourceLanguage SourceLanguage = ShaderSourceLanguage.None);
+    ShaderSourceLanguage SourceLanguage = ShaderSourceLanguage.None,
+    ShaderFraming? Framing = null);
 
 // ── Views, items and frames ─────────────────────────────────────────────────
 

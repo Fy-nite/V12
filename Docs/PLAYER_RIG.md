@@ -52,8 +52,9 @@ Why every line is there:
 
 - `PlayerViewRigComponent` owns the desktop camera and follows the body. Without
   it a physics rig has no camera and never applies yaw or pitch.
-- `PlayerBody` must be a root-level element. The physics system writes its
-  transform; the rig does not for a physics step.
+- `PlayerBody` is written by the physics system; the rig does not write it for
+  a physics step. It may sit at the root or nested under a rigid parent (see
+  [The body can be nested](#the-body-can-be-nested)).
 - The capsule centre sits at half its height (`0.9`), so its bottom rests on the
   ground at `Y=0`.
 - `GroundProbeDistance` is what makes `IsOnFloor` true on a dynamic body. Without

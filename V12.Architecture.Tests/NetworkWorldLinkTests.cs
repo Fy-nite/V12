@@ -19,14 +19,16 @@ public sealed class NetworkWorldLinkTests
     {
         // A peer mid-MTU-discovery reports a smaller cap than the global
         // NetConstants.MaxUnreliableDataSize; payloads over the peer cap must
-        // escalate even when they fit under the global constant.
+        // escalate even when they fit under the global constant. State goes
+        // Sequenced on its own channel and escalates to ReliableUnordered on
+        // that same channel, never onto the ordered lifecycle channel.
         var update = new MessageDTO { MessageType = MessageType.WorldElementUpdate };
         Assert.Equal(
-            LiteNetLib.DeliveryMethod.Unreliable,
+            LiteNetLib.DeliveryMethod.Sequenced,
             LiteNetWire.DeliveryFor(update, payloadSize: 500, maxSinglePacketSize: 1023).Method);
-        Assert.Equal(
-            LiteNetLib.DeliveryMethod.ReliableOrdered,
-            LiteNetWire.DeliveryFor(update, payloadSize: 1100, maxSinglePacketSize: 1023).Method);
+        var escalated = LiteNetWire.DeliveryFor(update, payloadSize: 1100, maxSinglePacketSize: 1023);
+        Assert.Equal(LiteNetLib.DeliveryMethod.ReliableUnordered, escalated.Method);
+        Assert.Equal(LiteNetWire.UnreliableChannel, escalated.Channel);
 
         // Reliable types are never demoted regardless of cap.
         var lifecycle = new MessageDTO { MessageType = MessageType.WorldSync };
@@ -182,6 +184,64 @@ public sealed class NetworkWorldLinkTests
         }
 
         Assert.Contains(clientWorld.Root, e => e.Name == "SpawnedAvatar");
+    }
+
+    [Fact]
+    public void CreateDelta_WhenPeerLocalElementSquatsOnHostId_RenamesSquatterAndAppliesCreate()
+    {
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        hostWorld.AddElement(new Element("Seed"));
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+
+        var clientRoot = new GameRoot();
+        var clientWorld = new World("ClientWorld");
+        var clientSession = clientRoot.WorldManager.OpenWorld(
+            clientWorld,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        using var hostLink = NetworkWorldLink.Host(hostSession, port);
+        using var clientLink = NetworkWorldLink.Connect(clientSession, "127.0.0.1", port);
+
+        var deadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < deadline && clientWorld.Root.Count == 0)
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            Thread.Sleep(5);
+        }
+
+        Assert.True(clientLink.IsConnected, "client did not connect");
+
+        // A peer-local element (preserved rig, locally generated chunk) that
+        // happens to hold the id the host is about to mint for the spawn.
+        // Before the fix the create was misread as a reparent of the squatter
+        // and the spawned element never appeared on this client.
+        var spawned = new Element("SpawnedAvatar") { Uid = Guid.NewGuid() };
+        var squatter = new Element("LocalChunk") { Uid = Guid.NewGuid() };
+        squatter.Id = spawned.Id;
+        long squattedId = squatter.Id;
+        clientWorld.AddElement(squatter);
+
+        hostWorld.AddElement(spawned);
+
+        while (DateTime.UtcNow < deadline &&
+               !clientWorld.Root.Any(e => e.Name == "SpawnedAvatar"))
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            Thread.Sleep(5);
+        }
+
+        Assert.Contains(clientWorld.Root, e => e.Name == "SpawnedAvatar" && e.Uid == spawned.Uid);
+        Assert.Contains(clientWorld.Root, e => e.Name == "LocalChunk");
+        Assert.NotEqual(squattedId, squatter.Id);
+        Assert.Equal("SpawnedAvatar", clientWorld.FindElementById(spawned.Id)?.Name);
+        Assert.Same(squatter, clientWorld.FindElementById(squatter.Id));
     }
 
     [Fact]

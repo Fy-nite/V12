@@ -4,11 +4,13 @@ V12 shader support: what the contract already holds, which of Godot's three door
 
 ## The decision
 
-**Author in GDShader, transpile GDShader to GLSL for native renderers.**
+**Author in V12 surface GLSL. Every backend accepts it; NovaV2 translates it to GDShader.**
 
-The reverse direction (arbitrary GLSL to GDShader) was considered and rejected. Godot's shading language is a small, documented grammar with a *closed* set of built-ins, so GDShader to GLSL has a known input and a known output. GLSL to GDShader does not: arbitrary GLSL arrives with versions, extensions, `layout(...)` qualifiers, uniform blocks and custom vertex attributes, and has to be mapped onto Godot's fixed built-in set (`VERTEX`, `NORMAL`, `UV`, `ALBEDO`, ...). The failure modes are silent: a wrong `gl_Position` decomposition or a missing uniform hint produces plausible-looking output that renders wrong, with no error.
+This reverses the earlier GDShader-authoring decision. Arbitrary GLSL to GDShader was rejected there, and still is: arbitrary GLSL arrives with versions, extensions, `layout(...)` qualifiers, uniform blocks and custom vertex attributes, and has to be mapped onto Godot's fixed built-in set (`VERTEX`, `NORMAL`, `UV`, `ALBEDO`, ...). The failure modes are silent: a wrong `gl_Position` decomposition or a missing uniform hint produces plausible-looking output that renders wrong, with no error.
 
-V12 is on the renderer where GDShader is native today (NovaV2), so the expensive direction would be paid for nothing. The cheap direction is only needed by a renderer that does not exist yet.
+What changed is the shape of the authored language. Canonical V12 GLSL is a *defined subset*: one source, `void vertex()` / `void fragment()`, GLSL helper functions, plain `uniform`/`varying` declarations, and R3D surface-shader built-in names (`POSITION`, `TEXCOORD`, `ALBEDO`, `METALNESS`, ...). That shape is exactly what Rockstar's R3D surface shaders already consume natively, and it is the same shape as GDShader with a different built-in vocabulary, so GLSL-to-GDShader is a renaming exercise with a closed mapping table (below). Anything outside the subset — strict GLSL stage plumbing (`gl_Position`, `layout(...)`, `#version`, top-level `in`/`out`), Godot-only built-ins, R3D-only material sampling — fails in NovaV2's transpiler with a line number instead of silently miscompiling.
+
+So no renderer knows what a game authored against: games and paks ship `ShaderSourceLanguage.Glsl`, Rockstar passes it to R3D verbatim, and NovaV2 runs `GlslToGodotTranspiler` (`NovaV2.Shared/Shaders/`) inside `CreateShader`. The `GodotSpatial`/`GodotCanvasItem` program languages remain as deprecated pass-through for pre-GLSL manifests.
 
 ## Three doors
 
@@ -75,92 +77,77 @@ shader://<mount>/<name>
   └─ 3. On-disk .v12shader next to source  editor / loose dev run
 ```
 
-A game writes `shader://game/wood` on a `MaterialComponent`. It never names a `.gdshader` file, because that is a derived artifact:
+A game writes `shader://game/wood` on a `MaterialComponent`. It never names a backend shader file:
 
 ```
-shaders/wood.gdshader     source of truth (committed)
-shaders/wood.json         framing: shader_type, render_mode, hints (committed)
-        │  gdshader2glsl / v12shaderc
-        ▼
-shaders/wood.v12shader    manifest + compiled source + reflection (generated)
+shaders/wood.v12shader    manifest: reflection only, points at the source file (committed)
+shaders/wood.glsl         canonical GLSL source, real file with LSP support (committed)
         │  shader://game/wood
-        ▼
-Shader { Code = "shader_type spatial; ..." }
+        ├─► Rockstar:   R3D_LoadSurfaceShaderFromMemory(glsl)     verbatim
+        └─► NovaV2:     GlslToGodotTranspiler(glsl) → Shader { Code = "shader_type spatial; ..." }
 ```
 
-`.v12shader` is JSON. The framing field is what the language cannot express:
+`.v12shader` is JSON. Source lives in a sibling `.glsl` file, never as an escaped string in JSON:
 
 ```json
 {
   "name": "wood",
-  "version": 1,
-  "godot": {
-    "shader_type": "spatial",
-    "render_mode": ["cull_back", "depth_draw_opaque"],
-    "hints": { "albedoTex": "source_color", "normalTex": "hint_normal" }
-  },
-  "backends": {
-    "gdshader": "shader_type spatial;\n...",
-    "glsl":     { "vertex": "wood.vert", "fragment": "wood.frag" },
-    "spirv":    { "vertex": "wood.vert.spv", "fragment": "wood.frag.spv" }
-  },
-  "parameters": [ { "name": "tint", "index": 0, "kind": "Vector4" } ],
-  "textures":   [ { "name": "albedoTex", "slot": 0 } ]
+  "glsl": "wood.glsl",
+  "framing": { "blend": "Alpha", "cull": "Back", "depthTest": true, "depthWrite": true, "lit": true }
 }
 ```
 
-- `godot` is mandatory framing: `shader_type` (default `spatial`), `render_mode` (default empty), `hints` maps uniform name to Godot hint. Texture intent (normal map versus albedo) cannot be inferred, so it is declared.
-- `parameters` and `textures` are **auto-derived** by the compiler from the parsed uniforms, not hand-written. Hand-maintained reflection is what goes stale.
-- `backends.glsl` and `backends.spirv` are reserved slots. A hand-written entry takes precedence over a generated one.
+- The top-level `glsl` value is a path relative to the manifest. `ShaderAssetLoader` reads the sibling file (loose directory and pak extraction both resolve it the same way); embedded-resource owners (Paper) resolve the matching embedded `.glsl` and pass the text to `ShaderAssetRegistry.RegisterJson`. `RegisterJson` with only a path and no resolved source throws. The `.glsl` file must travel beside the manifest everywhere the manifest goes, including pak assets.
+- A legacy inline `backends` object (`glsl`, `godot_spatial`, `godot_canvas_item` source strings) is still accepted as fallback by `ShaderAssetRegistry`, but new manifests do not use it.
+- Framing is structured manifest data (`framing` with V12 `BlendMode`/`CullMode` values plus `depthTest`/`depthWrite`/`lit`), parsed into `ShaderProgram.Framing`. NovaV2's transpiler turns it into the Godot `render_mode` line; Rockstar maps the same values onto its material, and `RenderFrameProducer` copies them into `MaterialDesc` for custom gameplay materials. The legacy `// v12-render-mode: ...` comment still works for programs created in code without framing; supplying both is a transpile error.
+- Plain `uniform sampler2D tex0;` is canonical. NovaV2 emits the Godot hint `: filter_linear, repeat_disable`; writing Godot hints in canonical GLSL is an error.
+- `parameters` and `textures` are derived from the GLSL `uniform` declarations by `GlslUniformScanner` at registration (declaration order, multi-declarators supported; arrays, uniform blocks and `layout(...)` are rejected with line numbers). Hand-written lists are still accepted for GLSL manifests but must match the derivation exactly. The registered version of a canonical GLSL shader is a hash of its source, so editing the source invalidates cached programs with no manual bump.
+- `backends.spirv` is a reserved slot for a future Vulkan/D3D backend.
 
-Reload: `ShaderAssetRegistry.Register(uri, program, version)` takes a version. `RendererResourceCache` documents that NovaV2 has no shader *update* entry point, so a version change destroys and recreates the shader. A watch mode that bumps the version gives hot reload.
+Reload: `ShaderAssetRegistry.Register(uri, program, version)` takes a version; canonical GLSL manifests get a content-hash version automatically (see above). `RendererResourceCache` documents that NovaV2 has no shader *update* entry point, so a version change destroys and recreates the shader. A watch mode that re-registers edited source gives hot reload.
 
-## Native GLSL contract (Phase 3, deferred)
+## Canonical V12 GLSL (authored dialect) and the Godot mapping
 
-The contract a native renderer implements. `ShaderProgram` already carries `VertexSpirV` / `FragmentSpirV` and `ShaderSourceLanguage` already has `Slang`, `Glsl`, `Hlsl`. Nothing populates them today because no consumer exists.
+One source. `void vertex()` and/or `void fragment()` (at least one required); helper functions take built-ins as parameters, never read stage built-ins directly. R3D `#pragma usage` / `#pragma motion` and `R3D_*` defines are accepted in the source and dropped by the Godot transpiler.
 
-```glsl
-// vertex inputs
-layout(location = 0) in vec3 V12_Position;
-layout(location = 1) in vec3 V12_Normal;
-layout(location = 2) in vec2 V12_Uv0;
-layout(location = 3) in vec4 V12_Color;
+| Canonical (vertex) | Godot | Canonical (fragment) | Godot |
+| --- | --- | --- | --- |
+| `POSITION` | `VERTEX` | `POSITION` (world) | `(INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz` |
+| `TEXCOORD` | `UV` | `TEXCOORD` | `UV` |
+| `NORMAL` | `NORMAL` | `NORMAL` | `NORMAL` * |
+| `TANGENT` | `TANGENT` | `TANGENT` / `BITANGENT` | `TANGENT` / `BINORMAL` |
+| `COLOR` | `COLOR` | `ALBEDO`, `ALPHA`, `EMISSION`, `NORMAL_MAP`, `SPECULAR`, `ROUGHNESS`, `TIME` | same names |
+| `MATRIX_MODEL` | `MODEL_MATRIX` | `OCCLUSION` | `AO` |
+| `MATRIX_NORMAL` | `MODEL_NORMAL_MATRIX` | `METALNESS` | `METALLIC` |
+| `MATRIX_INV_VIEW` | `INV_VIEW_MATRIX` | | |
+| `MATRIX_VIEW_PROJECTION` | `(PROJECTION_MATRIX * VIEW_MATRIX)` | | |
+| `INSTANCE_CUSTOM`, `TIME` | same names | | |
 
-// uniforms: indices match BuiltInMaterialParameters
-uniform mat4 V12_Mvp;
-uniform float u_Metallic;    // 1
-uniform float u_Roughness;   // 2
+\* Space warning: R3D fragment `NORMAL`/`TANGENT` are world space, Godot's are view space, so lighting math in `fragment()` is not portable between the two today; unshaded and normal-mapped usage is unaffected. `light()`-style custom lighting is out of scope for v1 and rejected.
 
-// textures: slots match BuiltInTextureSlots
-uniform sampler2D t_Albedo;  // 0
+Rejected loudly (line-numbered `TranspileException`, surfaced by NovaV2 as a `CreateShader` contract failure): `#version`, `#extension`, `layout(...)`, top-level `in`/`out`, `gl_Position`/`gl_FragColor`, `void main()`, `void light()`, `shader_type`, Godot sampler hints, sampler types other than `sampler2D` and sampler arrays, stage built-ins used in the wrong entry point or inside helper functions, `TANGENT.w` handedness, `INSTANCE_POSITION`/`INSTANCE_ROTATION`/`INSTANCE_SCALE`/`INSTANCE_COLOR`, `FRAME_INDEX`/`JITTER_INDEX`, fragment `COLOR` (pass a varying), fragment `MATRIX_*`, and R3D material auto-fetch (`R3D_NO_AUTO_FETCH`, `FetchMaterial`). `texture2D()` is accepted and renamed to `texture()`.
 
-// fragment outputs
-layout(location = 0) out vec4 o_Albedo;
-layout(location = 1) out vec4 o_Emission;
-```
-
-`V12_Mvp` is required because GDShader's `VERTEX` is model-space and Godot applies the transform *after* `vertex()`; a native backend has to apply it itself.
-
-`render_mode` has no GLSL equivalent, but on a native renderer cull, depth and blend are **pipeline state**, not shader state, so `render_mode unshaded, cull_front` maps to pipeline flags. That mapping needs a documented table.
+`ShaderProgram.VertexSpirV` / `FragmentSpirV` and the `Slang`/`Hlsl` languages remain unused reserved slots.
 
 ## Backend targets
 
 | Backend | Consumer | Input | Notes |
 | --- | --- | --- | --- |
-| `gdshader` | NovaV2 | `Shader { Code }` | native, zero cost |
-| `glsl` | Rockstar, any OpenGL renderer | `Raylib.LoadShaderFromMemory(vertex, fragment)` | raylib takes GLSL source, not SPIR-V |
+| `glsl` (canonical) | Rockstar | `R3D.LoadSurfaceShaderFromMemory(source)` | verbatim, native |
+| `glsl` (canonical) | NovaV2 | `GlslToGodotTranspiler` → `Shader { Code }` | rename/framing translation in `CreateShader` |
+| `godot_spatial` / `godot_canvas_item` (legacy) | NovaV2 | `Shader { Code }` | pass-through, deprecated |
 | `spirv` | a future Vulkan/D3D V12 renderer | `ShaderProgram.VertexSpirV` / `FragmentSpirV` | fields already exist, unused |
 
-Rockstar is OpenGL through raylib, so it wants GLSL source. SPIR-V is for a future Vulkan or D3D backend. Authoring stays GDShader; one transpiler feeds both native slots.
+Authoring is canonical GLSL only; the `godot_*` manifest keys are fallback for old manifests.
 
 ## Phases
 
 | # | Deliverable | Consumer |
 | --- | --- | --- |
 | 0 | `MaterialComponent.ShaderUri` → snapshot → `RenderFrameProducer` → `ShaderAssetRegistry` → `MaterialDesc`. Wired end to end; the remaining acceptance step is the hand-written lit toon `.gdshader` screenshot. | NovaV2, shipped |
-| 1 | `shader://` resolution across all three stores, `godot` framing field, auto-derived `parameters`/`textures`, `Shaders` list in `V12PakManifest`, `vcsdk pack` step, watch mode, optional `EditorImportPlugin` for `.v12shader`. | NovaV2, now |
+| 1 | `shader://` resolution across all three stores, `godot` framing field, `Shaders` list in `V12PakManifest`, `vcsdk pack` step, watch mode, optional `EditorImportPlugin` for `.v12shader`. | NovaV2, now |
 | 2 | Door 1 and door 2: `RDShaderSource` + `shader_compile_spirv_from_source` with GLSL, `Texture2DRD` into a material uniform, per-stage error reporting, `CompositorEffect` for post-process. | NovaV2 effects |
-| 3 | `gdshader2glsl` producing `backends.glsl` (and `backends.spirv`), plus the `render_mode` to pipeline-state table. Optional Slang front-end via `slangc -target glsl`. | Rockstar, deferred |
+| 3 | Canonical GLSL authoring (manifest `glsl` path to a sibling `.glsl` file) with the NovaV2 GLSL-to-Godot transpiler; Paper's five shaders migrated as the proof corpus. Still deferred: `backends.spirv`, the `render_mode` to pipeline-state table for native renderers, optional Slang front-end via `slangc -target glsl`. | shipped (NovaV2 + Rockstar) |
 
 Phase 0's plumbing is in place: a project's `shaders/**/*.v12shader` files and a
 pak's shader assets are registered at startup, and a material naming the URI
@@ -183,13 +170,13 @@ Verified against the 4.7 documentation:
 - **Phase 0**: one hand-written lit toon shader on a mesh, screenshot through the Godot binary showing the toon ramp under the scene's directional light. The `V12_SCREENSHOT=<path>` hook in `NovaV2.Host/Main.cs` captures a frame and quits.
 - **Phase 1**: generated manifest round-trips through `ShaderAssetRegistry`; `shader://` resolves from all three stores; existing `ShaderAssetRegistryTests` and the engine test suite pass.
 - **Phase 2**: needs a windowed run, not headless. Assert the compile error strings are empty and a `Texture2DRD` reaches the material. Use the existing probe harness style: synthetic events, assertions, no human at the window.
-- **Phase 3**: transpiler output must pass Godot's own GLSL importer with no errors: Godot becomes both compiler and test oracle, so no external toolchain is needed in CI. Plus negative tests: each rejected construct yields a diagnostic with a line number.
+- **Phase 3**: the GLSL-to-Godot transpiler is covered by `GlslToGodotTranspilerTests` (renames, framing, sampler hints, and a negative test per rejected construct with line numbers) plus the Paper corpus test, which transpiles all five migrated Paper shaders and asserts the Godot output the old hand-written GDShader produced. Godot itself is the compile oracle when NovaV2 runs.
 
 ## Risks
 
-- **Two artifacts to keep in sync** (GDShader source plus generated GLSL). The corpus test is what keeps that honest.
+- **Framing mapping per backend**: structured framing is one source, but NovaV2 (render modes) and Rockstar (material fields) map it separately, so a new framing dimension must be added in both mappings.
 - **`render_mode` to pipeline mapping** needs a documented table. `skip_vertex_transform` and `world_vertex_coords` change how the MVP is emitted, and getting them wrong is silent.
-- **Phase 1 ships a reserved `backends.glsl` slot that nothing compiles yet.** Add a test that fails loudly when a manifest declares it and nothing validates it, rather than let it rot.
+- **A manifest `glsl` path with no sibling file, or a `RegisterJson` call with no resolved source, fails loudly** (loader warning / `InvalidDataException`) rather than silently falling back. Packing must include the `.glsl` beside its manifest or pak shaders will not load.
 - **Phase 2 is GPU-bound**, so it cannot be covered by the headless test runs used everywhere else.
 
 ## Checklist
@@ -197,8 +184,9 @@ Verified against the 4.7 documentation:
 - [ ] `MaterialComponent.ShaderUri` reaches `MaterialDesc` and renders in NovaV2.
 - [ ] A lit toon `.gdshader` renders under the scene's directional light.
 - [ ] `shader://` resolves from registry, pak, and disk in that order.
-- [ ] `parameters` and `textures` are generated, never hand-written.
-- [ ] Framing (`shader_type`, `render_mode`, `hints`) lives in the manifest, not inferred.
+- [x] `parameters` and `textures` are generated from the GLSL uniforms, never hand-written (hand-written lists are validated against the derivation).
+- [x] Framing (`blend`, `cull`, `depthTest`, `depthWrite`, `lit`) lives in the manifest as structured V12 values, not inferred from the source.
 - [ ] Unsupported constructs fail with a file and line, never silently.
 - [ ] `ShaderAssetRegistryTests` and `dotnet test V12.Architecture.Tests` pass.
 - [ ] No `RDShaderFile` / `RDShaderSource` value is ever assigned to `ShaderMaterial.shader`.
+- [x] Canonical GLSL authoring: manifest `glsl` path resolved by `ShaderAssetLoader`/embedded owners, NovaV2 transpiles in `CreateShader`, Rockstar consumes verbatim, Paper's shaders migrated to sibling `.glsl` files, `GlslToGodotTranspilerTests` pass.

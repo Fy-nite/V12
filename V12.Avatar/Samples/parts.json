@@ -24,87 +24,26 @@
   ],
   "parts": [
     {
-      "id": "head_cat_01",
-      "slot": "Head",
-      "attach": "Bone",
-      "model": "parts/head/head_cat_01.glb",
-      "anchorBone": "Head",
-      "anchorAtBoneTip": false,
-      "scale": 1.0,
-      "hash": "fe7018c56db3f88c"
-    },
-    {
-      "id": "tail_cheese_01",
-      "slot": "Optional",
-      "attach": "Bone",
-      "model": "parts/tail/tail_cheese_01.glb",
-      "anchorBone": "Hips",
-      "anchorAtBoneTip": false,
-      "scale": 1.0,
-      "hash": "02156833bd3ee25a"
-    },
-    {
-      "id": "hand_block_01",
+      "id": "hand_lowpoly_01",
       "slot": "HandLeft",
       "attach": "Bone",
-      "model": "parts/hand/hand_block_01.glb",
+      "model": "parts/hand/hand_lowpoly_01.glb",
       "anchorBone": "LeftHand",
       "anchorAtBoneTip": true,
       "scale": 1.0,
-      "hash": "66afc835b09e65ff"
+      "hash": "24c5eca6e45d8949",
+      "rotationZ": 90.0
     },
     {
-      "id": "hand_block_01_r",
+      "id": "hand_lowpoly_01_r",
       "slot": "HandRight",
       "attach": "Bone",
-      "model": "parts/hand/hand_block_01_r.glb",
+      "model": "parts/hand/hand_lowpoly_01_r.glb",
       "anchorBone": "RightHand",
       "anchorAtBoneTip": true,
       "scale": 1.0,
-      "hash": "66afc835b09e65ff",
-      "rotationX": 0.0,
-      "rotationY": 0.0,
-      "rotationZ": 180.0
-    },
-    {
-      "id": "shoe_block_01",
-      "slot": "ShoeLeft",
-      "attach": "Bone",
-      "model": "parts/shoes/shoe_block_01.glb",
-      "anchorBone": "LeftFoot",
-      "anchorAtBoneTip": false,
-      "scale": 1.0,
-      "hash": "4a951c94184515d1"
-    },
-    {
-      "id": "shoe_block_01_r",
-      "slot": "ShoeRight",
-      "attach": "Bone",
-      "model": "parts/shoes/shoe_block_01_r.glb",
-      "anchorBone": "RightFoot",
-      "anchorAtBoneTip": false,
-      "scale": 1.0,
-      "hash": "d700ed8f7edfb89f"
-    },
-    {
-      "id": "top_shirt_01",
-      "slot": "Top",
-      "attach": "Bone",
-      "model": "parts/top/top_shirt_01.glb",
-      "anchorBone": "Chest",
-      "anchorAtBoneTip": false,
-      "scale": 1.0,
-      "hash": "ca4538d4b4b59338"
-    },
-    {
-      "id": "top_shirt_02",
-      "slot": "Top",
-      "attach": "Bone",
-      "model": "parts/top/top_shirt_02.glb",
-      "anchorBone": "Chest",
-      "anchorAtBoneTip": false,
-      "scale": 1.0,
-      "hash": "c70c6c1ed886aeff"
+      "hash": "e876b5401fa77261",
+      "rotationZ": -90.0
     },
     {
       "id": "bottom_pants_01",
@@ -134,7 +73,90 @@
       "anchorBone": "Hips",
       "anchorAtBoneTip": false,
       "scale": 1.0,
-      "hash": "30871b1cbe2cdd8b"
+      "hash": "b31f89823706d274"
+    },
+    {
+      "id": "hand_block_01",
+      "slot": "HandLeft",
+      "attach": "Bone",
+      "model": "parts/hand/hand_block_01.glb",
+      "anchorBone": "LeftHand",
+      "anchorAtBoneTip": true,
+      "scale": 1.0,
+      "hash": "6c1d9b4d29014e02"
+    },
+    {
+      "id": "hand_block_01_r",
+      "slot": "HandRight",
+      "attach": "Bone",
+      "model": "parts/hand/hand_block_01_r.glb",
+      "anchorBone": "RightHand",
+      "anchorAtBoneTip": true,
+      "scale": 1.0,
+      "hash": "6c1d9b4d29014e02",
+      "rotationX": 0.0,
+      "rotationY": 0.0,
+      "rotationZ": 180.0
+    },
+    {
+      "id": "head_cat_01",
+      "slot": "Head",
+      "attach": "Bone",
+      "model": "parts/head/head_cat_01.glb",
+      "anchorBone": "Head",
+      "anchorAtBoneTip": false,
+      "scale": 1.0,
+      "hash": "fe7018c56db3f88c"
+    },
+    {
+      "id": "shoe_block_01",
+      "slot": "ShoeLeft",
+      "attach": "Bone",
+      "model": "parts/shoes/shoe_block_01.glb",
+      "anchorBone": "LeftFoot",
+      "anchorAtBoneTip": false,
+      "scale": 1.0,
+      "hash": "4a951c94184515d1"
+    },
+    {
+      "id": "shoe_block_01_r",
+      "slot": "ShoeRight",
+      "attach": "Bone",
+      "model": "parts/shoes/shoe_block_01_r.glb",
+      "anchorBone": "RightFoot",
+      "anchorAtBoneTip": false,
+      "scale": 1.0,
+      "hash": "d700ed8f7edfb89f"
+    },
+    {
+      "id": "tail_cheese_01",
+      "slot": "Optional",
+      "attach": "Bone",
+      "model": "parts/tail/tail_cheese_01.glb",
+      "anchorBone": "Hips",
+      "anchorAtBoneTip": false,
+      "scale": 1.0,
+      "hash": "02156833bd3ee25a"
+    },
+    {
+      "id": "top_shirt_01",
+      "slot": "Top",
+      "attach": "Bone",
+      "model": "parts/top/top_shirt_01.glb",
+      "anchorBone": "Chest",
+      "anchorAtBoneTip": false,
+      "scale": 1.0,
+      "hash": "6177b514866c814e"
+    },
+    {
+      "id": "top_shirt_02",
+      "slot": "Top",
+      "attach": "Bone",
+      "model": "parts/top/top_shirt_02.glb",
+      "anchorBone": "Chest",
+      "anchorAtBoneTip": false,
+      "scale": 1.0,
+      "hash": "c70c6c1ed886aeff"
     }
   ]
 }
