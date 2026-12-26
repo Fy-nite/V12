@@ -212,6 +212,139 @@ public sealed class ElementReplicationLifecycleTests
         Assert.DoesNotContain(clientWorld.Root, e => e.Name == "Crate");
     }
 
+    [Fact]
+    public void ApplyWorldSync_TearsDownDiscardedElementsButPreservesLocalOnlySubtrees()
+    {
+        BsonConfig.Initialize();
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        hostWorld.AddElement(new Element("Seed"));
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+
+        var clientRoot = new GameRoot();
+        var clientWorld = new World("ClientWorld");
+        var clientSession = clientRoot.WorldManager.OpenWorld(
+            clientWorld,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        var discarded = new Element("OldDiscarded");
+        var discardedProbe = new LifecycleProbe();
+        discarded.AddComponent(discardedProbe);
+        var discardedSync = new SyncValue<float>(UniqueSyncKey(), 1f, markDirtyInitially: false);
+        discarded.AddComponent(new SyncProbe { Value = discardedSync });
+        clientWorld.AddElement(discarded);
+
+        var preserved = new Element("LocalRig");
+        preserved.AddComponent(new LocalOnlyComponent());
+        var preservedProbe = new LifecycleProbe();
+        preserved.AddComponent(preservedProbe);
+        var preservedSync = new SyncValue<float>(UniqueSyncKey(), 2f, markDirtyInitially: false);
+        preserved.AddComponent(new SyncProbe { Value = preservedSync });
+        var preservedChild = new Element("Hand");
+        var preservedChildProbe = new LifecycleProbe();
+        preservedChild.AddComponent(preservedChildProbe);
+        preserved.AddChild(preservedChild);
+        clientWorld.AddElement(preserved);
+
+        using var hostLink = NetworkWorldLink.Host(hostSession, port);
+        using var clientLink = NetworkWorldLink.Connect(clientSession, "127.0.0.1", port);
+
+        Assert.True(WaitUntil(() =>
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            return clientWorld.Root.Any(e => e.Name == "Seed");
+        }, 8), "client never applied the host snapshot");
+
+        Assert.Equal(1, discardedProbe.Detached);
+        Assert.Equal(1, discardedProbe.Destroyed);
+        Assert.False(SyncRegistry.Default.TryGet(discardedSync.Key, out _),
+            "discarded snapshot element kept its sync registration");
+        Assert.DoesNotContain(discarded, clientWorld.Root);
+        Assert.Null(clientWorld.FindElementById(discarded.Id));
+
+        Assert.Equal(0, preservedProbe.Detached);
+        Assert.Equal(0, preservedProbe.Destroyed);
+        Assert.Equal(0, preservedChildProbe.Detached);
+        Assert.Equal(0, preservedChildProbe.Destroyed);
+        Assert.Contains(preserved, clientWorld.Root);
+        Assert.Same(preserved, clientWorld.FindElementById(preserved.Id));
+        Assert.Contains(preservedChild, preserved.Children);
+        Assert.True(SyncRegistry.Default.TryGet(preservedSync.Key, out _),
+            "preserved local-only subtree lost its sync registration");
+    }
+
+    [Fact]
+    public void WorldSyncHandlerSnapshot_TearsDownDiscardedElementsButPreservesLocalOnlySubtrees()
+    {
+        BsonConfig.Initialize();
+
+        var root = new GameRoot();
+        var oldWorld = new World("Server_Shared");
+        root.WorldManager.OpenWorld(oldWorld, focus: true);
+
+        var discarded = new Element("OldDiscarded");
+        var discardedProbe = new LifecycleProbe();
+        discarded.AddComponent(discardedProbe);
+        var discardedSync = new SyncValue<float>(UniqueSyncKey(), 1f, markDirtyInitially: false);
+        discarded.AddComponent(new SyncProbe { Value = discardedSync });
+        oldWorld.AddElement(discarded);
+
+        var preserved = new Element("LocalRig");
+        preserved.AddComponent(new LocalOnlyComponent());
+        var preservedProbe = new LifecycleProbe();
+        preserved.AddComponent(preservedProbe);
+        var preservedChild = new Element("Hand");
+        var preservedChildProbe = new LifecycleProbe();
+        preservedChild.AddComponent(preservedChildProbe);
+        preserved.AddChild(preservedChild);
+        oldWorld.AddElement(preserved);
+
+        var incoming = new World("Shared");
+        incoming.AddElement(new Element("Seed"));
+        var message = new MessageDTO
+        {
+            Sender = new Uri("networkcables://test"),
+            MessageType = MessageType.WorldSync,
+            Message = AncientCompressor.Compress(incoming),
+        };
+
+        new WorldSyncHandler(root).HandleWorldSync(message, debugMode: false);
+
+        Assert.Same(oldWorld, root.SelectedWorld);
+        Assert.Equal(1, discardedProbe.Detached);
+        Assert.Equal(1, discardedProbe.Destroyed);
+        Assert.False(SyncRegistry.Default.TryGet(discardedSync.Key, out _),
+            "discarded snapshot element kept its sync registration");
+        Assert.DoesNotContain(discarded, oldWorld.Root);
+        Assert.Null(oldWorld.FindElementById(discarded.Id));
+
+        Assert.Equal(0, preservedProbe.Detached);
+        Assert.Equal(0, preservedProbe.Destroyed);
+        Assert.Equal(0, preservedChildProbe.Detached);
+        Assert.Equal(0, preservedChildProbe.Destroyed);
+        Assert.Contains(preserved, oldWorld.Root);
+        Assert.Same(preserved, oldWorld.FindElementById(preserved.Id));
+        Assert.Contains(preservedChild, preserved.Children);
+        Assert.Contains(oldWorld.Root, e => e.Name == "Seed");
+    }
+
+    private static bool WaitUntil(Func<bool> condition, int seconds)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return true;
+            Thread.Sleep(5);
+        }
+
+        return condition();
+    }
+
     private static bool PumpUntil(
         GameRoot hostRoot,
         GameRoot clientRoot,
