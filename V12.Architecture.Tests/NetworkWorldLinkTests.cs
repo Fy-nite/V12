@@ -323,6 +323,66 @@ public sealed class NetworkWorldLinkTests
             message => message.MessageType == MessageType.WorldSync);
     }
 
+    [Fact]
+    public void ComponentSnapshot_WritesIntoTheLiveInstanceAndKeepsCachedReferencesAlive()
+    {
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        var hostProbe = new Element("Probe");
+        var hostSource = new ClockSourceComponent { Ticks = 1.5 };
+        hostProbe.AddComponent(hostSource);
+        hostProbe.AddComponent(new ClockWatcherComponent());
+        hostWorld.AddElement(hostProbe);
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+
+        var clientRoot = new GameRoot();
+        var clientWorld = new World("ClientWorld");
+        var clientSession = clientRoot.WorldManager.OpenWorld(
+            clientWorld,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        using var hostLink = NetworkWorldLink.Host(hostSession, port);
+        using var clientLink = NetworkWorldLink.Connect(clientSession, "127.0.0.1", port);
+
+        var deadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < deadline && clientWorld.Root.Count == 0)
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            Thread.Sleep(5);
+        }
+
+        Assert.True(clientLink.IsConnected, "client did not connect");
+        var clientElement = Assert.Single(clientWorld.Root);
+        var clientSource = Assert.IsType<ClockSourceComponent>(
+            clientElement.GetComponent<ClockSourceComponent>());
+        var clientWatcher = Assert.IsType<ClockWatcherComponent>(
+            clientElement.GetComponent<ClockWatcherComponent>());
+        Assert.Same(clientSource, clientWatcher.Source);
+
+        // Changing a [Sync] property on the host queues a component snapshot.
+        // The client must hydrate the live component, not swap in a new
+        // instance: a swap orphans cached references and [Sync] bindings.
+        hostSource.Ticks = 1234.5;
+
+        deadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < deadline && Math.Abs(clientSource.Ticks - 1234.5) > 0.001)
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            Thread.Sleep(5);
+        }
+
+        Assert.Equal(1234.5, clientSource.Ticks, 3);
+        Assert.Same(clientSource, clientElement.GetComponent<ClockSourceComponent>());
+        Assert.Same(clientSource, clientWatcher.Source);
+        Assert.Equal(1234.5, clientWatcher.SeenTicks, 3);
+    }
+
     /// <summary>Ticks the host while waiting: the join burst runs after an update.</summary>
     private static bool PumpHostUntil(GameRoot hostRoot, Func<bool> condition, int seconds)
     {
@@ -380,6 +440,39 @@ public sealed class NetworkWorldLinkTests
         {
             base.OnAttach(worldElement);
             Value.OnRemoteApplied += (value, _) => _elapsed = value;
+        }
+    }
+
+    private sealed class ClockSourceComponent : ComponentBase
+    {
+        private double _ticks;
+
+        [Sync]
+        public double Ticks
+        {
+            get => _ticks;
+            set
+            {
+                if (_ticks == value) return;
+                _ticks = value;
+                MarkDirty();
+            }
+        }
+    }
+
+    /// <summary>Caches a sibling component at attach, the way SunLightComponent caches the world clock.</summary>
+    private sealed class ClockWatcherComponent : ComponentBase
+    {
+        private ClockSourceComponent? _source;
+
+        public ClockSourceComponent? Source => _source;
+
+        public double SeenTicks => _source?.Ticks ?? -1;
+
+        public override void OnAttach(V12.Core.Core.Interfaces.IWorldElement worldElement)
+        {
+            base.OnAttach(worldElement);
+            _source = worldElement.GetComponent<ClockSourceComponent>();
         }
     }
 }
