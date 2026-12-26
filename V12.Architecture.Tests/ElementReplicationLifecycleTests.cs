@@ -443,6 +443,28 @@ public sealed class ElementReplicationLifecycleTests
         Assert.Contains(after.SelectMany(d => d.Creates), c => c.Element.Id == pendingParent.Id);
     }
 
+    [Fact]
+    public void AddElement_OnNestedElement_RemovesItFromOldParent()
+    {
+        var root = new GameRoot();
+        var world = root.CreateWorld("NestedToRoot");
+        var oldParent = new Element("OldParent");
+        var child = new Element("Child");
+        var grandchild = new Element("Grandchild");
+        child.AddChild(grandchild);
+        oldParent.AddChild(child);
+        world.AddElement(oldParent);
+
+        world.AddElement(child);
+
+        Assert.Null(child.Parent);
+        Assert.DoesNotContain(child, oldParent.Children);
+        Assert.Contains(child, world.Root);
+        Assert.Contains(oldParent, world.Root);
+        Assert.Same(child, world.FindElementById(child.Id));
+        Assert.Same(grandchild, world.FindElementById(grandchild.Id));
+    }
+
     private static List<WorldDeltaDTO> DrainWorldDeltas(NetworkCables cables)
     {
         var deltas = new List<WorldDeltaDTO>();
