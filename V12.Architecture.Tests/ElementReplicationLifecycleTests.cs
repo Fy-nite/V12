@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Threading;
 using V12.Basic.Components;
 using V12.Components;
@@ -463,6 +464,149 @@ public sealed class ElementReplicationLifecycleTests
         Assert.Contains(oldParent, world.Root);
         Assert.Same(child, world.FindElementById(child.Id));
         Assert.Same(grandchild, world.FindElementById(grandchild.Id));
+    }
+
+    [Fact]
+    public void SpawnParentAndMoveReplicatedChildIntoItInOneFlush_ClientHasSingleChildUnderNewParent()
+    {
+        BsonConfig.Initialize();
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        var hostA = new Element("A") { Uid = Guid.NewGuid() };
+        var hostX = new Element("X") { Uid = Guid.NewGuid() };
+        hostX.AddComponent(new LifecycleProbe());
+        hostA.AddChild(hostX);
+        hostWorld.AddElement(hostA);
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+
+        var clientRoot = new GameRoot();
+        var clientWorld = new World("ClientWorld");
+        var clientSession = clientRoot.WorldManager.OpenWorld(
+            clientWorld,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        using var hostLink = NetworkWorldLink.Host(hostSession, port);
+        using var clientLink = NetworkWorldLink.Connect(clientSession, "127.0.0.1", port);
+
+        // GameRoot.Instance is process-global; a real host and client live in
+        // separate processes. Switch it around each side's work in-process.
+        var instanceProperty = typeof(GameRoot).GetProperty(
+            nameof(GameRoot.Instance), BindingFlags.Public | BindingFlags.Static)!;
+        void SetInstance(GameRoot root) => instanceProperty.SetValue(null, root);
+        void Pump(GameRoot root)
+        {
+            SetInstance(root);
+            root.Update(1f / 60f);
+        }
+
+        bool ClientHasAWithX()
+        {
+            Pump(hostRoot);
+            Pump(clientRoot);
+            var a = clientWorld.Root.FirstOrDefault(e => e.Name == "A");
+            return a != null && a.Children.Any(e => e.Name == "X" && e.Uid == hostX.Uid);
+        }
+
+        Assert.True(WaitUntil(ClientHasAWithX, 8), "client never replicated A with child X");
+
+        var clientXBefore = clientWorld.Root.Single(e => e.Name == "A")
+            .Children.Single(e => e.Name == "X" && e.Uid == hostX.Uid);
+        var clientProbeBefore = clientXBefore.GetComponent<LifecycleProbe>();
+        Assert.NotNull(clientProbeBefore);
+        clientXBefore.Description = "runtime-state";
+
+        // Same flush: spawn P as a root, then move the already-replicated X
+        // from A into P before either change is pumped.
+        SetInstance(hostRoot);
+        var hostP = new Element("P") { Uid = Guid.NewGuid() };
+        hostWorld.AddElement(hostP);
+        hostP.AddChild(hostX);
+
+        bool ClientHasP()
+        {
+            Pump(hostRoot);
+            Pump(clientRoot);
+            return clientWorld.Root.Any(e => e.Name == "P" && e.Uid == hostP.Uid);
+        }
+
+        Assert.True(WaitUntil(ClientHasP, 8), "client never replicated the new parent P");
+
+        // Pump a short grace period so any trailing delta is applied before checking.
+        for (int i = 0; i < 15; i++)
+        {
+            Pump(hostRoot);
+            Pump(clientRoot);
+            Thread.Sleep(5);
+        }
+        SetInstance(clientRoot);
+
+        var clientA = clientWorld.Root.Single(e => e.Name == "A");
+        var clientP = clientWorld.Root.Single(e => e.Name == "P");
+        var allX = Enumerate(clientWorld.Root)
+            .Where(e => e.Name == "X" && e.Uid == hostX.Uid)
+            .ToList();
+
+        Assert.True(allX.Count == 1,
+            $"client has {allX.Count} X element(s) for uid {hostX.Uid}: " +
+            string.Join(", ", allX.Select(x => $"parent={x.Parent?.Name ?? "root"} id={x.Id}")));
+        Assert.Same(clientP, allX[0].Parent);
+        Assert.Contains(allX[0], clientP.Children);
+        Assert.DoesNotContain(clientA.Children, e => e.Name == "X");
+        Assert.Same(clientXBefore, allX[0]);
+        Assert.Same(clientProbeBefore, allX[0].GetComponent<LifecycleProbe>());
+        Assert.Equal("runtime-state", allX[0].Description);
+        Assert.Equal(0, clientProbeBefore!.Detached);
+        Assert.Equal(0, clientProbeBefore.Destroyed);
+    }
+
+    [Fact]
+    public void DirtyTracker_ChildAdd_ResolvesOwningWorldFromTrackedWorldsNotGlobalRoot()
+    {
+        BsonConfig.Initialize();
+        var cables = new NetworkCables();
+        var tracker = new DirtyTracker(cables, "test://owning-world")
+        {
+            IsAuthority = true,
+            HasConnectedPeer = () => true,
+            MaxBatchSize = 0,
+        };
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        var parent = new Element("Parent");
+        hostWorld.AddElement(parent);
+        tracker.TrackWorld(hostWorld);
+        tracker.SendDirtyUpdates();
+        DrainWorldDeltas(cables);
+
+        // Another root becomes the process-wide instance, as if a client were
+        // created in the same process after the host.
+        var otherRoot = new GameRoot();
+        Assert.Same(otherRoot, GameRoot.Instance);
+
+        var child = new Element("Child");
+        parent.AddChild(child);
+        tracker.SendDirtyUpdates();
+
+        var creates = DrainWorldDeltas(cables).SelectMany(d => d.Creates).ToList();
+        Assert.Contains(creates, c =>
+            c.Element.Id == child.Id &&
+            c.ParentId == parent.Id &&
+            c.WorldId == hostWorld.Id);
+    }
+
+    private static IEnumerable<IWorldElement> Enumerate(IEnumerable<IWorldElement> roots)
+    {
+        foreach (var root in roots)
+        {
+            yield return root;
+            foreach (var child in Enumerate(root.Children))
+                yield return child;
+        }
     }
 
     private static List<WorldDeltaDTO> DrainWorldDeltas(NetworkCables cables)
