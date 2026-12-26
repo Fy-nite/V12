@@ -36,7 +36,7 @@ namespace V12.Skeletal.Components;
 /// </example>
 /// </summary>
 [ComponentEntry("GAMEPLAY", "Skeletal Procedural Locomotion", SingleInstance = true, SortOrder = 10, Icon = "person-walking")]
-public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
+public sealed class SkeletalProceduralLocomotionComponent : ComponentBase, IFloatingOriginAware
 {
     public SkeletalProceduralLocomotionComponent()
     {
@@ -130,6 +130,21 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
     /// <summary>Constant elbow bend, in degrees.</summary>
     public float ElbowBendDegrees { get; set; } = 14f;
 
+    /// <summary>Wrist follow-through during the arm swing, in degrees.</summary>
+    public float HandSwingDegrees { get; set; } = 10f;
+
+    /// <summary>Relaxed wrist bend forward of the forearm, in degrees.</summary>
+    public float HandRestBendDegrees { get; set; } = 10f;
+
+    /// <summary>Side-to-side wrist sway with the stride, in degrees.</summary>
+    public float HandSwayDegrees { get; set; } = 5f;
+
+    /// <summary>Wrist twist with the stride, in degrees.</summary>
+    public float HandTwistDegrees { get; set; } = 4f;
+
+    /// <summary>Gentle idle wrist motion while standing still, in degrees.</summary>
+    public float HandIdleDegrees { get; set; } = 2.5f;
+
     /// <summary>Forward torso lean at walk speed, in degrees.</summary>
     public float WalkLeanDegrees { get; set; } = 4f;
 
@@ -197,6 +212,17 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
         ResolveManager(worldElement);
         Bind();
         Subscribe();
+    }
+
+    /// <summary>
+    /// A floating-origin rebase moves the character's local world frame
+    /// mid-step. Shift the cached previous world position with it so the next
+    /// measurement sees only real travel, not the rebase jump.
+    /// </summary>
+    public void OnOriginShift(Vector3 delta)
+    {
+        if (_hasPrevious)
+            _previousPosition -= delta;
     }
 
     public override void OnDetach(IWorldElement worldElement)
@@ -498,6 +524,11 @@ public sealed class SkeletalProceduralLocomotionComponent : ComponentBase
         _settings.ArmSwingDegrees = ArmSwingDegrees;
         _settings.ArmRestDownDegrees = ArmRestDownDegrees;
         _settings.ElbowBendDegrees = ElbowBendDegrees;
+        _settings.HandSwingDegrees = HandSwingDegrees;
+        _settings.HandRestBendDegrees = HandRestBendDegrees;
+        _settings.HandSwayDegrees = HandSwayDegrees;
+        _settings.HandTwistDegrees = HandTwistDegrees;
+        _settings.HandIdleDegrees = HandIdleDegrees;
         _settings.WalkLeanDegrees = WalkLeanDegrees;
         _settings.RunLeanDegrees = RunLeanDegrees;
         _settings.MaxReachFraction = MaxReachFraction;

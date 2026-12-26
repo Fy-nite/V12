@@ -125,6 +125,7 @@ public sealed class ProceduralGait
     private float _landBlend;
     private bool _wasAirborne;
     private bool _initialized;
+    private float _time;
 
     private HumanoidRig? _rig;
     private int[]? _leftLeg;
@@ -148,6 +149,7 @@ public sealed class ProceduralGait
         _landBlend = 0f;
         _wasAirborne = false;
         _initialized = false;
+        _time = 0f;
         _rig = null;
         _leftLeg = null;
         _rightLeg = null;
@@ -179,6 +181,7 @@ public sealed class ProceduralGait
         Vector3 left = rig.Left;
 
         float dt = Math.Clamp(input.DeltaTime, 0f, 0.1f);
+        _time += dt;
 
         // Velocity in model space. Without a move direction the scalar
         // planar speed is taken as forward speed (the original contract);
@@ -362,7 +365,7 @@ public sealed class ProceduralGait
         // travel leans in, backward travel leans back, sidesteps upright.
         float leanFactor = Vector3.Dot(_stepDirection, forward);
         ApplyTorso(pose, rig, settings, speedT, moveBlend, hipYaw, tau, up, leanFactor, input.HeadPitchRad);
-        ApplyArms(pose, rig, settings, moveBlend, _phase, tau, up, _airBlend);
+        ApplyArms(pose, rig, settings, moveBlend, _phase, tau, up, _airBlend, _time);
 
         pose.SolveTwoBone(_leftLeg!, leftFoot.Ankle, forward);
         pose.SolveTwoBone(_rightLeg!, rightFoot.Ankle, forward);
@@ -493,7 +496,8 @@ public sealed class ProceduralGait
         float phase,
         float tau,
         Vector3 up,
-        float airBlend)
+        float airBlend,
+        float time)
     {
         if (!rig.HasArms)
             return;
@@ -518,6 +522,14 @@ public sealed class ProceduralGait
             rig.Bone(SkeletalBoneRole.RightLowerArm),
             rig.RightArmOut, down, rightSwing, elbow, rig.Left, up);
 
+        // Procedural hands: the wrist follows the arm swing with a little lag,
+        // sways and twists with the stride, bends relaxed forward, and breathes
+        // gently while standing still.
+        ApplyHand(pose, rig, SkeletalBoneRole.LeftHand, -wave, -1f,
+            settings, moveBlend, phase, tau, airBlend, time);
+        ApplyHand(pose, rig, SkeletalBoneRole.RightHand, wave, 1f,
+            settings, moveBlend, phase, tau, airBlend, time);
+
         // Airborne: lift both arms out to the sides. Rotating about the
         // forward axis raises a hanging arm outward (left +, right -).
         if (airBlend > 1e-4f)
@@ -530,6 +542,43 @@ public sealed class ProceduralGait
             if (rightArm >= 0)
                 pose.RotateBone(rightArm, Quaternion.CreateFromAxisAngle(rig.Forward, -raise));
         }
+    }
+
+    private static void ApplyHand(
+        SkeletalPoseSolver pose,
+        HumanoidRig rig,
+        SkeletalBoneRole role,
+        float armForward,
+        float sideSign,
+        GaitSettings settings,
+        float moveBlend,
+        float phase,
+        float tau,
+        float airBlend,
+        float time)
+    {
+        int hand = rig.Bone(role);
+        if (hand < 0)
+            return;
+
+        float idle = MathF.Sin(time * 1.6f + (sideSign > 0f ? 0.7f : 0f));
+        float idleDeg = DegToRad(settings.HandIdleDegrees);
+
+        float bend = DegToRad(settings.HandRestBendDegrees)
+                     - armForward * DegToRad(settings.HandSwingDegrees) * moveBlend
+                     + idle * idleDeg * 0.6f
+                     + airBlend * DegToRad(14f);
+        float sway = MathF.Sin(tau * phase) * DegToRad(settings.HandSwayDegrees) * moveBlend * sideSign
+                     + idle * idleDeg * 0.4f;
+        float twist = MathF.Sin(tau * phase + 0.5f) * DegToRad(settings.HandTwistDegrees) * moveBlend * sideSign
+                      + idle * idleDeg * 0.25f;
+
+        if (MathF.Abs(bend) > 1e-4f)
+            pose.RotateBone(hand, Quaternion.CreateFromAxisAngle(-rig.Left, bend));
+        if (MathF.Abs(sway) > 1e-4f)
+            pose.RotateBone(hand, Quaternion.CreateFromAxisAngle(rig.Forward, sway));
+        if (MathF.Abs(twist) > 1e-4f)
+            pose.RotateBone(hand, Quaternion.CreateFromAxisAngle(rig.Up, twist));
     }
 
     private static void ApplyArm(

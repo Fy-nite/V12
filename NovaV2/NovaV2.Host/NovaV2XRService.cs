@@ -517,12 +517,34 @@ public sealed class NovaV2XRService : IDisposable
         ResolveFloorOffset();
 
         var lt = _player.LocalTransform;
-        _origin.Position = new Vector3(
-            lt.Position.X,
-            lt.Position.Y + _floorLift,
-            lt.Position.Z);
-        _origin.Quaternion = new Quaternion(
+        var playerRot = new System.Numerics.Quaternion(
             lt.Rotation.X, lt.Rotation.Y, lt.Rotation.Z, lt.Rotation.W);
+
+        // The Godot XR origin must sit on the same floor pose the V12 XR rig
+        // element has under the player. Games with a capsule body keep the
+        // player element at the capsule CENTRE and author the XR rig at a
+        // local -FloorOffset (PlayerViewRigComponent.PlaceXrOrigin); ignoring
+        // that local pose put the rendered headset a floor-offset above the
+        // avatar and its hands.
+        var rigLocal = _rig?.LocalTransform ?? default;
+        var rigPos = new System.Numerics.Vector3(
+            rigLocal.Position.X, rigLocal.Position.Y, rigLocal.Position.Z);
+        var rigRot = new System.Numerics.Quaternion(
+            rigLocal.Rotation.X, rigLocal.Rotation.Y, rigLocal.Rotation.Z, rigLocal.Rotation.W);
+        if (rigRot.LengthSquared() < 1e-8f)
+            rigRot = System.Numerics.Quaternion.Identity;
+
+        var worldRot = System.Numerics.Quaternion.Normalize(
+            System.Numerics.Quaternion.Multiply(playerRot, rigRot));
+        var offset = System.Numerics.Vector3.Transform(rigPos, playerRot);
+        var up = System.Numerics.Vector3.Transform(System.Numerics.Vector3.UnitY, worldRot);
+
+        _origin.Position = new Vector3(
+            lt.Position.X + offset.X + up.X * _floorLift,
+            lt.Position.Y + offset.Y + up.Y * _floorLift,
+            lt.Position.Z + offset.Z + up.Z * _floorLift);
+        _origin.Quaternion = new Quaternion(
+            worldRot.X, worldRot.Y, worldRot.Z, worldRot.W);
     }
 
     /// <summary>
@@ -554,7 +576,7 @@ public sealed class NovaV2XRService : IDisposable
         }
     }
 
-    private static void WritePose(Node3D? source, IWorldElement? target)
+    private void WritePose(Node3D? source, IWorldElement? target)
     {
         if (source is null || target is null)
             return;
@@ -567,8 +589,13 @@ public sealed class NovaV2XRService : IDisposable
         var position = source.Position;
         var rotation = source.Transform.Basis.GetRotationQuaternion();
 
+        // In a head-local reference space the render origin is lifted by
+        // _floorLift; apply the same lift to the V12 mirrored pose (origin-local
+        // Y) so the tracked head/hands land where the rendered camera sees them.
+        float lift = _floorLift;
+
         target.LocalTransform = new V12.Core.Interfaces.Renderer.TRS(
-            new System.Numerics.Vector3(position.X, position.Y, position.Z),
+            new System.Numerics.Vector3(position.X, position.Y + lift, position.Z),
             new System.Numerics.Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W));
     }
 

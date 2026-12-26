@@ -414,22 +414,21 @@ public sealed class VehicleDynamics
         // car. The ellipse is clipped by the available friction circle.
         float availableLong = MathF.Sqrt(MathF.Max(0f, maxGrip * maxGrip - lateralForce * lateralForce));
 
-        // Rolling resistance always opposes the direction of travel.
+        // Rolling resistance opposes travel and acts as static friction near
+        // zero speed, so a parked car does not creep on the tiny tangential
+        // gravity left by the planet's curvature. Above the roll-off it
+        // becomes ordinary Coulomb-style rolling resistance.
         float rolling = (setup.Tire.RollingResistance + surface.RollingResistance) * state.Load;
-        float rollForce = MathF.Abs(longitudinal) < 0.05f
-            ? 0f
-            : -MathF.Sign(longitudinal) * rolling;
+        float rollForce = -Math.Clamp(longitudinal / 0.05f, -1f, 1f) * rolling;
 
-        // Service brake and handbrake both oppose the wheel's own longitudinal
-        // velocity. At a dead stop they stop acting, so a held brake cannot push
-        // the car backwards.
+        // Service brake and handbrake also ramp to static capacity at a dead
+        // stop: at zero speed they produce zero force, so a held brake can
+        // never push the car backwards.
         float brake = DrivetrainState.BrakeForce * brakeShare;
         if (DrivetrainState.Handbrake && setup.Handbrake)
             brake += DrivetrainState.HandbrakeForce * MathF.Max(0.5f, brakeShare);
 
-        float brakeForce = MathF.Abs(longitudinal) < 0.08f
-            ? 0f
-            : -MathF.Sign(longitudinal) * brake;
+        float brakeForce = -Math.Clamp(longitudinal / 0.04f, -1f, 1f) * brake;
 
         float requested = state.DriveForce + rollForce + brakeForce + longitudinalHold;
         float longitudinalForce = Math.Clamp(requested, -availableLong, availableLong);

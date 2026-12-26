@@ -59,6 +59,14 @@ namespace V12.Avatar.Components
         public Vector3? LeftTarget { get; set; }
         public Vector3? RightTarget { get; set; }
 
+        /// <summary>
+        /// Optional world-space hand bone rotation targets. When set alongside
+        /// the position target, the hand bone is turned to this rotation after
+        /// the arm solve (the wrist stays where the chain reached).
+        /// </summary>
+        public Quaternion? LeftTargetRotation { get; set; }
+        public Quaternion? RightTargetRotation { get; set; }
+
         /// <summary>How far the hand fell short of its target, in metres.</summary>
         public float LeftOverreach { get; private set; }
         public float RightOverreach { get; private set; }
@@ -118,11 +126,17 @@ namespace V12.Avatar.Components
 
         private void OnPose(SkeletalManagerComponent manager)
         {
-            Solve(manager, _leftChain, LeftTarget, LeftPole, _leftRestReach, true);
-            Solve(manager, _rightChain, RightTarget, RightPole, _rightRestReach, false);
+            bool leftSolved = Solve(manager, _leftChain, LeftTarget, LeftPole, _leftRestReach, true);
+            bool rightSolved = Solve(manager, _rightChain, RightTarget, RightPole, _rightRestReach, false);
+
+            if ((leftSolved && LeftTargetRotation.HasValue)
+                || (rightSolved && RightTargetRotation.HasValue))
+            {
+                ApplyHandRotations(manager, leftSolved, rightSolved);
+            }
         }
 
-        private void Solve(
+        private bool Solve(
             SkeletalManagerComponent manager,
             int[] chain,
             Vector3? worldTarget,
@@ -130,15 +144,15 @@ namespace V12.Avatar.Components
             float restReach,
             bool isLeft)
         {
-            if (worldTarget is not { } target) return;
-            if (chain[0] < 0 || chain[1] < 0 || chain[2] < 0) return;
-            if (restReach <= 0f) return;
+            if (worldTarget is not { } target) return false;
+            if (chain[0] < 0 || chain[1] < 0 || chain[2] < 0) return false;
+            if (restReach <= 0f) return false;
 
             var locals = manager.BoneLocals;
-            if (locals.Length == 0) return;
+            if (locals.Length == 0) return false;
 
             Matrix4x4 world = manager.Owner?.WorldTransform ?? Matrix4x4.Identity;
-            if (!Matrix4x4.Invert(world, out var inv)) return;
+            if (!Matrix4x4.Invert(world, out var inv)) return false;
 
             Vector3 targetModel = Vector3.Transform(target, inv);
             float budget = restReach * MathF.Max(0.01f, ArmScale) + ReachBonus;
@@ -149,6 +163,63 @@ namespace V12.Avatar.Components
 
             if (isLeft) LeftOverreach = residual;
             else RightOverreach = residual;
+            return true;
+        }
+
+        /// <summary>
+        /// Turns each solved hand bone to its full-pose target rotation (XR
+        /// hand markers carry controller orientation as well as position), so
+        /// the avatar hand follows the controller instead of the forearm.
+        /// </summary>
+        private void ApplyHandRotations(
+            SkeletalManagerComponent manager,
+            bool leftSolved,
+            bool rightSolved)
+        {
+            var locals = manager.BoneLocals;
+            int[] parents = manager.BoneParents;
+            if (locals.Length == 0 || parents.Length != locals.Length) return;
+
+            Matrix4x4 ownerWorld = manager.Owner?.WorldTransform ?? Matrix4x4.Identity;
+            if (!Matrix4x4.Decompose(ownerWorld, out _, out Quaternion ownerWorldRot, out _))
+                return;
+
+            Matrix4x4[] model = SkeletalIk.ComposeModel(locals, parents);
+            if (leftSolved)
+                ApplyHandRotation(locals, parents, model, _leftChain[2], LeftTargetRotation, ownerWorldRot);
+            if (rightSolved)
+                ApplyHandRotation(locals, parents, model, _rightChain[2], RightTargetRotation, ownerWorldRot);
+        }
+
+        private static void ApplyHandRotation(
+            Matrix4x4[] locals,
+            int[] parents,
+            Matrix4x4[] model,
+            int hand,
+            Quaternion? worldRot,
+            Quaternion ownerWorldRot)
+        {
+            if (worldRot is not { } rotation)
+                return;
+            if (hand < 0 || hand >= locals.Length || hand >= model.Length)
+                return;
+
+            // world = model * owner (row matrices) => model = world * owner^-1.
+            // System.Numerics Multiply(a, b) yields M(b) * M(a), hence
+            // Multiply(owner^-1, world).
+            Quaternion modelRot = Quaternion.Normalize(Quaternion.Multiply(
+                Quaternion.Inverse(ownerWorldRot), rotation));
+
+            Matrix4x4 desired = Matrix4x4.CreateFromQuaternion(modelRot);
+            desired.Translation = model[hand].Translation;
+
+            int parent = hand < parents.Length ? parents[hand] : -1;
+            Matrix4x4 parentModel = parent >= 0 && parent < model.Length
+                ? model[parent]
+                : Matrix4x4.Identity;
+            locals[hand] = Matrix4x4.Invert(parentModel, out var inverseParent)
+                ? desired * inverseParent
+                : desired;
         }
 
         public override IWorldElement BuildUI() => new Element();

@@ -45,6 +45,7 @@
     <Project Path="V12.Physics/V12.Physics.csproj" />
     <Project Path="V12.Gravity/V12.Gravity.csproj" />
     <Project Path="V12.Atmosphere/V12.Atmosphere.csproj" />
+    <Project Path="V12.Simulation/V12.Simulation.csproj" />
     <Project Path="V12.Vehicle/V12.Vehicle.csproj" />
     <Project Path="V12.Voxel/V12.Voxel.csproj" />
     <Project Path="V12.Voxel.Physics/V12.Voxel.Physics.csproj" />

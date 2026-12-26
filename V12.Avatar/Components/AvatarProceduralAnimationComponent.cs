@@ -32,7 +32,7 @@ namespace V12.Avatar.Components
     /// so this runs everywhere and never touches replicated state.
     /// </remarks>
     [ComponentEntry("AVATAR", "Avatar Procedural Animation", SingleInstance = true, SortOrder = 22, Icon = "person-walking")]
-    public sealed class AvatarProceduralAnimationComponent : ComponentBase
+    public sealed class AvatarProceduralAnimationComponent : ComponentBase, IFloatingOriginAware
     {
         public AvatarProceduralAnimationComponent()
         {
@@ -104,6 +104,17 @@ namespace V12.Avatar.Components
 
         /// <summary>Current gait phase in cycles (unwrapped), for debugging.</summary>
         public float PhaseCycles => _phaseCycles;
+
+        /// <summary>
+        /// Keep the cached previous world pose in the new bubble frame after a
+        /// floating-origin rebase, so the avatar does not read the shift as one
+        /// huge step (which would spike speed and the gait phase).
+        /// </summary>
+        public void OnOriginShift(Vector3 delta)
+        {
+            if (_hasPrevious)
+                _previousPosition -= delta;
+        }
 
         public override void OnDetach(IWorldElement worldElement)
         {

@@ -32,6 +32,7 @@
     <ProjectReference Include="..\V12.Physics\V12.Physics.csproj" />
     <ProjectReference Include="..\V12.Gravity\V12.Gravity.csproj" />
     <ProjectReference Include="..\V12.Atmosphere\V12.Atmosphere.csproj" />
+    <ProjectReference Include="..\V12.Simulation\V12.Simulation.csproj" />
     <ProjectReference Include="..\V12.Basic\V12.Basic.csproj" />
     <ProjectReference Include="..\V12.Vehicle\V12.Vehicle.csproj" />
     <ProjectReference Include="..\V12.Paper\V12.Paper.csproj" />

@@ -66,6 +66,21 @@ public sealed class GaitSettings
     /// <summary>Constant elbow bend, in degrees.</summary>
     public float ElbowBendDegrees { get; set; } = 14f;
 
+    /// <summary>Wrist follow-through during the arm swing, in degrees.</summary>
+    public float HandSwingDegrees { get; set; } = 10f;
+
+    /// <summary>Relaxed wrist bend forward of the forearm, in degrees.</summary>
+    public float HandRestBendDegrees { get; set; } = 10f;
+
+    /// <summary>Side-to-side wrist sway with the stride, in degrees.</summary>
+    public float HandSwayDegrees { get; set; } = 5f;
+
+    /// <summary>Wrist twist with the stride, in degrees.</summary>
+    public float HandTwistDegrees { get; set; } = 4f;
+
+    /// <summary>Gentle idle wrist motion while standing still, in degrees.</summary>
+    public float HandIdleDegrees { get; set; } = 2.5f;
+
     /// <summary>Forward torso lean at walk speed, in degrees.</summary>
     public float WalkLeanDegrees { get; set; } = 4f;
 

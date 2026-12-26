@@ -115,15 +115,153 @@ namespace V12.Avatar.Components
             {
                 if (_avatar.HandsTracked && _leftHandProxy is not null && _rightHandProxy is not null)
                 {
-                    _armIk.LeftTarget = _leftHandProxy.WorldTransform.Translation;
-                    _armIk.RightTarget = _rightHandProxy.WorldTransform.Translation;
+                    FeedTrackedHands(owner, _leftHandProxy, _rightHandProxy);
                 }
                 else
                 {
-                    _armIk.LeftTarget = null;
-                    _armIk.RightTarget = null;
+                    ClearHandTargets();
                 }
             }
+        }
+
+        /// <summary>
+        /// Feeds the tracked hand markers (controller pose mirrored into the
+        /// avatar's hand proxies) into the skeletal IK as full hand targets:
+        /// position for the arm chain and rotation for the hand bone.
+        /// </summary>
+        private void FeedTrackedHands(
+            IWorldElement container,
+            IWorldElement leftProxy,
+            IWorldElement rightProxy)
+        {
+            if (_armIk is null)
+                return;
+
+            if (!Matrix4x4.Decompose(container.WorldTransform, out _, out Quaternion ownerWorldRot, out _))
+            {
+                ClearHandTargets();
+                return;
+            }
+
+            _armIk.LeftTarget = HandBoneTargetWorld(leftProxy, LeftHandOriginInTracker, ownerWorldRot);
+            _armIk.RightTarget = HandBoneTargetWorld(rightProxy, RightHandOriginInTracker, ownerWorldRot);
+
+            _armIk.LeftTargetRotation = Matrix4x4.Decompose(
+                leftProxy.WorldTransform, out _, out Quaternion leftProxyRot, out _)
+                ? HandBoneTargetWorldRotation(leftProxyRot, LeftHandTrackerRotation)
+                : null;
+            _armIk.RightTargetRotation = Matrix4x4.Decompose(
+                rightProxy.WorldTransform, out _, out Quaternion rightProxyRot, out _)
+                ? HandBoneTargetWorldRotation(rightProxyRot, RightHandTrackerRotation)
+                : null;
+        }
+
+        private void ClearHandTargets()
+        {
+            if (_armIk is null)
+                return;
+
+            _armIk.LeftTarget = null;
+            _armIk.RightTarget = null;
+            _armIk.LeftTargetRotation = null;
+            _armIk.RightTargetRotation = null;
+        }
+
+        /// <summary>
+        /// World position of the hand bone so the avatar hand part's palm/grip
+        /// centre lands on the tracked marker. The attachment puts the part
+        /// origin HandTipOffset (avatar-model up) above the hand bone.
+        /// </summary>
+        private static Vector3 HandBoneTargetWorld(
+            IWorldElement proxy,
+            Vector3 handOriginInTracker,
+            Quaternion ownerWorldRot)
+        {
+            Vector3 partOriginWorld = Vector3.Transform(handOriginInTracker, proxy.WorldTransform);
+            Vector3 ownerUp = Vector3.Transform(Vector3.UnitY, ownerWorldRot);
+            return partOriginWorld - ownerUp * HandTipOffset;
+        }
+
+        /// <summary>
+        /// World rotation for the hand bone: the calibration maps the hand
+        /// bone's visible axes into the tracked controller frame, so the hand
+        /// bone's world rotation is handFromTracker * proxyRotation (row
+        /// matrices). Multiply(a, b) yields M(b) * M(a), hence Multiply(proxy, calibration).
+        /// </summary>
+        private static Quaternion HandBoneTargetWorldRotation(
+            Quaternion proxyWorldRot,
+            Quaternion handFromTracker)
+        {
+            return Quaternion.Normalize(Quaternion.Multiply(proxyWorldRot, handFromTracker));
+        }
+
+        /// <summary>
+        /// Maps the right hand bone's model frame into the tracked controller
+        /// frame for a closed grip hand: knuckles up (+Y), palm inward (-X)
+        /// and the grip tunnel along the controller's forward axis (+Z / -Z).
+        /// Matches EcoVR's held-tool grip (manifest rotationZ -90).
+        /// </summary>
+        public Quaternion RightHandTrackerRotation { get; set; } = CreateRightHandTrackerRotation();
+
+        /// <summary>
+        /// Maps the left hand bone's model frame into the tracked controller
+        /// frame for the open hand: fingers forward (-Z), thumb up (+Y), palm
+        /// inward (+X). Manifest rotationZ +90.
+        /// </summary>
+        public Quaternion LeftHandTrackerRotation { get; set; } = CreateLeftHandTrackerRotation();
+
+        private static Quaternion CreateRightHandTrackerRotation()
+        {
+            var m = Matrix4x4.Identity;
+            m.M11 = 0f;  m.M12 = 1f;  m.M13 = 0f;
+            m.M21 = 0f;  m.M22 = 0f;  m.M23 = -1f;
+            m.M31 = -1f; m.M32 = 0f;  m.M33 = 0f;
+            return Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(m));
+        }
+
+        private static Quaternion CreateLeftHandTrackerRotation()
+        {
+            var m = Matrix4x4.Identity;
+            m.M11 = 0f; m.M12 = 0f;  m.M13 = 1f;
+            m.M21 = 0f; m.M22 = -1f; m.M23 = 0f;
+            m.M31 = 1f; m.M32 = 0f;  m.M33 = 0f;
+            return Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(m));
+        }
+
+        // Where the hand marker sits inside the hand part (part-local): the
+        // palm/grip centre, 7.52 cm along the fingers (+Y) and 3.44 cm toward
+        // the palm (+Z). The hand is placed so this point lands on the tracked
+        // marker instead of the wrist origin.
+        private static readonly Vector3 HandPalmLocal = new(0f, 0.0752f, 0.0344f);
+
+        // Part-local palm point expressed in the tracked controller frame,
+        // negated: the hand part origin's offset from the marker.
+        private static readonly Vector3 RightHandOriginInTracker =
+            -Vector3.Transform(HandPalmLocal, MatrixFromRows(
+                0f, 0f, 1f,
+                0f, 1f, 0f,
+                -1f, 0f, 0f));
+
+        private static readonly Vector3 LeftHandOriginInTracker =
+            -Vector3.Transform(HandPalmLocal, MatrixFromRows(
+                0f, -1f, 0f,
+                0f, 0f, -1f,
+                1f, 0f, 0f));
+
+        // AvatarPartAttachmentComponent puts a terminal hand part this far
+        // above the hand bone (avatar-model up).
+        private const float HandTipOffset = 0.08f;
+
+        private static Matrix4x4 MatrixFromRows(
+            float m11, float m12, float m13,
+            float m21, float m22, float m23,
+            float m31, float m32, float m33)
+        {
+            var m = Matrix4x4.Identity;
+            m.M11 = m11; m.M12 = m12; m.M13 = m13;
+            m.M21 = m21; m.M22 = m22; m.M23 = m23;
+            m.M31 = m31; m.M32 = m32; m.M33 = m33;
+            return m;
         }
 
         /// <summary>
