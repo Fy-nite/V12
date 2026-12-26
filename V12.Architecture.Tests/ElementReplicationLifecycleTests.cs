@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -8,6 +9,7 @@ using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Interfaces.Physics;
+using V12.Core.NetworkCable;
 using V12.Core.Networking;
 using V12.Core.Systems;
 using V12.Physics;
@@ -331,6 +333,53 @@ public sealed class ElementReplicationLifecycleTests
         Assert.Same(preserved, oldWorld.FindElementById(preserved.Id));
         Assert.Contains(preservedChild, preserved.Children);
         Assert.Contains(oldWorld.Root, e => e.Name == "Seed");
+    }
+
+    [Fact]
+    public void MoveThenDeleteInOneFlush_StillSendsDelete()
+    {
+        BsonConfig.Initialize();
+        var cables = new NetworkCables();
+        var tracker = new DirtyTracker(cables, "test://move-delete")
+        {
+            IsAuthority = true,
+            HasConnectedPeer = () => true,
+            MaxBatchSize = 0,
+        };
+        var root = new GameRoot();
+        var world = root.CreateWorld("MoveDelete");
+        tracker.TrackWorld(world);
+
+        var parentA = new Element("A");
+        var target = new Element("Target");
+        parentA.AddChild(target);
+        var parentB = new Element("B");
+        world.AddElement(parentA);
+        world.AddElement(parentB);
+        tracker.SendDirtyUpdates();
+
+        var initial = DrainWorldDeltas(cables);
+        Assert.Contains(initial.SelectMany(d => d.Creates), c => c.Element.Id == parentA.Id);
+
+        parentB.AddChild(target);
+        Assert.True(world.DestroyElement(target));
+        tracker.SendDirtyUpdates();
+
+        var after = DrainWorldDeltas(cables);
+        Assert.Contains(target.Id, after.SelectMany(d => d.Deletes));
+        Assert.DoesNotContain(after.SelectMany(d => d.Creates), c => c.Element.Id == target.Id);
+    }
+
+    private static List<WorldDeltaDTO> DrainWorldDeltas(NetworkCables cables)
+    {
+        var deltas = new List<WorldDeltaDTO>();
+        while (cables.SendQueue.TryDequeue(out var message))
+        {
+            if (message.MessageType != MessageType.WorldDelta) continue;
+            var dto = AncientCompressor.Decompress<WorldDeltaDTO>(message.Message);
+            if (dto != null) deltas.Add(dto);
+        }
+        return deltas;
     }
 
     private static bool WaitUntil(Func<bool> condition, int seconds)
