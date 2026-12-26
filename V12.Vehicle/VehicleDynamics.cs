@@ -260,7 +260,8 @@ public sealed class VehicleDynamics
                     up,
                     position,
                     brakeShare,
-                    physics.Gravity);
+                    physics.Gravity,
+                    dt);
             }
             else
             {
@@ -342,7 +343,8 @@ public sealed class VehicleDynamics
         Vector3 up,
         Vector3 position,
         float brakeShare,
-        Vector3 gravity)
+        Vector3 gravity,
+        float dt)
     {
         Vector3 normal = state.ContactNormal;
         if (normal.LengthSquared() < 1e-5f)
@@ -421,14 +423,22 @@ public sealed class VehicleDynamics
         float rolling = (setup.Tire.RollingResistance + surface.RollingResistance) * state.Load;
         float rollForce = -Math.Clamp(longitudinal / 0.05f, -1f, 1f) * rolling;
 
-        // Service brake and handbrake also ramp to static capacity at a dead
-        // stop: at zero speed they produce zero force, so a held brake can
-        // never push the car backwards.
+        // Service brake and handbrake stop the wheel without overshooting zero:
+        // ask for the impulse that cancels this wheel's longitudinal speed over
+        // one step, then clamp it to the brake capacity. A raw sign/capacity
+        // force at full strength over a 60 Hz step reverses the car's velocity
+        // every tick and leaves it chattering/creeping instead of stopping.
         float brake = DrivetrainState.BrakeForce * brakeShare;
         if (DrivetrainState.Handbrake && setup.Handbrake)
             brake += DrivetrainState.HandbrakeForce * MathF.Max(0.5f, brakeShare);
 
-        float brakeForce = -Math.Clamp(longitudinal / 0.04f, -1f, 1f) * brake;
+        float brakeForce = 0f;
+        if (brake > 0f && dt > 1e-5f && MathF.Abs(longitudinal) > 1e-4f)
+        {
+            float wheelMass = body.Mass / MathF.Max(1, _setups.Count);
+            float stopForce = -longitudinal * wheelMass / dt;
+            brakeForce = Math.Clamp(stopForce, -brake, brake);
+        }
 
         float requested = state.DriveForce + rollForce + brakeForce + longitudinalHold;
         float longitudinalForce = Math.Clamp(requested, -availableLong, availableLong);
