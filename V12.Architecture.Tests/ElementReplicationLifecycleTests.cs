@@ -370,6 +370,79 @@ public sealed class ElementReplicationLifecycleTests
         Assert.DoesNotContain(after.SelectMany(d => d.Creates), c => c.Element.Id == target.Id);
     }
 
+    [Fact]
+    public void MoveInsideReparentPendingParent_DoesNotQueueDeleteForChild()
+    {
+        BsonConfig.Initialize();
+        var cables = new NetworkCables();
+        var tracker = new DirtyTracker(cables, "test://reparent-pending")
+        {
+            IsAuthority = true,
+            HasConnectedPeer = () => true,
+            MaxBatchSize = 0,
+        };
+        var root = new GameRoot();
+        var world = root.CreateWorld("ReparentPending");
+        tracker.TrackWorld(world);
+
+        var oldParent = new Element("OldParent");
+        var pendingParent = new Element("PendingParent");
+        var dest = new Element("Dest");
+        var child = new Element("Child");
+        pendingParent.AddChild(dest);
+        pendingParent.AddChild(child);
+        oldParent.AddChild(pendingParent);
+        var newParent = new Element("NewParent");
+        world.AddElement(oldParent);
+        world.AddElement(newParent);
+        tracker.SendDirtyUpdates();
+
+        var initial = DrainWorldDeltas(cables);
+        Assert.Contains(initial.SelectMany(d => d.Creates), c => c.Element.Id == oldParent.Id);
+
+        // Parent is reparented, giving it a pending reparent create; child moves
+        // within that pending-create parent before the flush.
+        newParent.AddChild(pendingParent);
+        dest.AddChild(child);
+        tracker.SendDirtyUpdates();
+
+        var after = DrainWorldDeltas(cables);
+        Assert.DoesNotContain(child.Id, after.SelectMany(d => d.Deletes));
+        Assert.Contains(after.SelectMany(d => d.Creates),
+            c => c.Element.Id == pendingParent.Id && c.ParentId == newParent.Id);
+        Assert.Contains(after.SelectMany(d => d.Creates),
+            c => c.Element.Id == child.Id && c.ParentId == dest.Id);
+    }
+
+    [Fact]
+    public void MoveInsideFreshPendingParent_DoesNotQueueDeleteForChild()
+    {
+        BsonConfig.Initialize();
+        var cables = new NetworkCables();
+        var tracker = new DirtyTracker(cables, "test://fresh-pending")
+        {
+            IsAuthority = true,
+            HasConnectedPeer = () => true,
+            MaxBatchSize = 0,
+        };
+        var root = new GameRoot();
+        var world = root.CreateWorld("FreshPending");
+        tracker.TrackWorld(world);
+
+        var pendingParent = new Element("PendingParent");
+        var dest = new Element("Dest");
+        var child = new Element("Child");
+        pendingParent.AddChild(dest);
+        pendingParent.AddChild(child);
+        world.AddElement(pendingParent);
+        dest.AddChild(child);
+        tracker.SendDirtyUpdates();
+
+        var after = DrainWorldDeltas(cables);
+        Assert.DoesNotContain(child.Id, after.SelectMany(d => d.Deletes));
+        Assert.Contains(after.SelectMany(d => d.Creates), c => c.Element.Id == pendingParent.Id);
+    }
+
     private static List<WorldDeltaDTO> DrainWorldDeltas(NetworkCables cables)
     {
         var deltas = new List<WorldDeltaDTO>();
