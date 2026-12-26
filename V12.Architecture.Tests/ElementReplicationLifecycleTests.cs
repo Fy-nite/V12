@@ -1,5 +1,8 @@
 using System;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
 using V12.Basic.Components;
 using V12.Components;
 using V12.Core;
@@ -133,6 +136,108 @@ public sealed class ElementReplicationLifecycleTests
         Assert.NotNull(targetProbe.Owner);
     }
 
+    [Fact]
+    public void ReceivedNetworkDelete_DestroysClientSubtreeAndReleasesPhysicsAndSync()
+    {
+        BsonConfig.Initialize();
+        int port = FreeUdpPort();
+
+        var hostRoot = new GameRoot();
+        var hostWorld = hostRoot.CreateWorld("HostWorld");
+        var hostCrate = new Element("Crate") { Uid = Guid.NewGuid() };
+        var hostProbe = new LifecycleProbe();
+        hostCrate.AddComponent(hostProbe);
+        AddBody(hostCrate);
+        var hostChild = new Element("Child") { Uid = Guid.NewGuid() };
+        var hostChildProbe = new LifecycleProbe();
+        hostChild.AddComponent(hostChildProbe);
+        hostChild.AddComponent(new ClientSyncProbe());
+        AddBody(hostChild);
+        hostCrate.AddChild(hostChild);
+        hostWorld.AddElement(hostCrate);
+        var hostSession = hostRoot.FindWorldSession(hostWorld)!;
+
+        // Created last so GameRoot.Instance resolves physics to the client that
+        // owns the replicated bodies being destroyed by the received delete.
+        var clientRoot = new GameRoot();
+        using var clientPhysics = new PhysicsService { AutoStep = false, Gravity = System.Numerics.Vector3.Zero };
+        clientPhysics.Initialize(clientRoot);
+        clientRoot.Registry.Register("Physics", clientPhysics);
+        var clientSystem = new PhysicsLocomotionSystem(clientRoot);
+        clientSystem.Initialize(clientRoot);
+
+        var clientWorld = new World("ClientWorld");
+        var clientSession = clientRoot.WorldManager.OpenWorld(
+            clientWorld,
+            focus: true,
+            authority: WorldAuthority.Remote,
+            hiddenPolicy: HiddenWorldPolicy.NetworkOnly);
+
+        using var hostLink = NetworkWorldLink.Host(hostSession, port);
+        using var clientLink = NetworkWorldLink.Connect(clientSession, "127.0.0.1", port);
+
+        bool ClientReady()
+        {
+            var crate = clientWorld.Root.FirstOrDefault(e => e.Name == "Crate");
+            var child = crate?.Children.FirstOrDefault(e => e.Name == "Child");
+            return crate?.GetComponent<PhysicsBodyComponent>()?.Body != null &&
+                   child?.GetComponent<PhysicsBodyComponent>()?.Body != null;
+        }
+
+        Assert.True(PumpUntil(hostRoot, clientRoot, clientSystem, ClientReady, 8),
+            "client never spawned a body for the replicated crate subtree");
+
+        var clientCrate = clientWorld.Root.First(e => e.Name == "Crate");
+        var clientChild = clientCrate.Children.First(e => e.Name == "Child");
+        var clientProbe = clientChild.GetComponent<ClientSyncProbe>();
+        Assert.True(clientProbe != null,
+            "client child components: " + string.Join(", ", clientChild.Components.Select(c => c.GetType().FullName)));
+        string clientSyncKey = clientProbe!.Value.Key;
+        Assert.True(SyncRegistry.Default.TryGet(clientSyncKey, out _),
+            "client sync value was not registered before delete");
+        Assert.Equal(2, clientPhysics.BodyCount);
+
+        Assert.True(hostWorld.DestroyElement(hostCrate));
+
+        Assert.True(PumpUntil(hostRoot, clientRoot, clientSystem,
+                () => clientWorld.FindElementById(hostCrate.Id) == null &&
+                      clientWorld.FindElementById(hostChild.Id) == null, 8),
+            "client never applied the host delete");
+
+        Assert.Null(clientChild.GetComponent<PhysicsBodyComponent>()!.Body);
+        Assert.Equal(0, clientPhysics.BodyCount);
+        Assert.Equal(0, clientPhysics.StaticBodyCount);
+        Assert.False(SyncRegistry.Default.TryGet(clientSyncKey, out _),
+            "client sync value stayed registered after delete");
+        Assert.DoesNotContain(clientWorld.Root, e => e.Name == "Crate");
+    }
+
+    private static bool PumpUntil(
+        GameRoot hostRoot,
+        GameRoot clientRoot,
+        PhysicsLocomotionSystem clientSystem,
+        Func<bool> condition,
+        int seconds)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            hostRoot.Update(1f / 60f);
+            clientRoot.Update(1f / 60f);
+            clientSystem.Update(1f / 60f);
+            if (condition()) return true;
+            Thread.Sleep(5);
+        }
+
+        return condition();
+    }
+
+    private static int FreeUdpPort()
+    {
+        using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
+    }
+
     private static void AddBody(Element element)
     {
         element.AddComponent(new PhysicsBodyComponent());
@@ -163,5 +268,11 @@ public sealed class ElementReplicationLifecycleTests
     {
         public SyncValue<float> Value { get; set; } =
             new($"test/lifecycle/default/{Guid.NewGuid():N}", 0f, markDirtyInitially: false);
+    }
+
+    private sealed class ClientSyncProbe : ComponentBase
+    {
+        public SyncValue<float> Value { get; set; } =
+            new("test/lifecycle/client/value", 0f, markDirtyInitially: true);
     }
 }
