@@ -8,12 +8,14 @@ galaxy band). Any world can use it; nothing here is EcoVR-specific.
 
 | Component | Scope | Role |
 |---|---|---|
-| `WorldClockComponent` | Simulator (default) | The world's single time source. Config: `DayLengthSeconds`, `StartHour`, `LatitudeDegrees`, `AxialTiltDegrees`, `StartDayOfYear`, `WorldTime` (`[Sync]`). The simulating peer advances `WorldTime` from `GameRoot.SimulationTime`; every peer reads it. `Sample()` returns a `SolarSample` with local solar time, day number, day of year, sun direction, elevation, `Daylight` (0 night .. 1 day), `Twilight` and `StarAngleRadians`. |
+| `WorldClockComponent` | Simulator (default) | The world's single time source. Config: `DayLengthSeconds`, `StartHour`, `LatitudeDegrees`, `AxialTiltDegrees`, `StartDayOfYear`, `WorldTime` (`[Sync]`). The simulating peer advances `WorldTime`; every peer reads it. Hold `TimeWarpKey` (default `F12`) to run time at `TimeWarpMultiplier` (default 45x) until released. `Sample()` returns a `SolarSample` with local solar time, day number, day of year, sun direction, elevation, `Daylight` (0 night .. 1 day), `Twilight` and `StarAngleRadians`. |
 | `SunLightComponent` | Everywhere | Put it on the same element as a `GenericLightComponent` (directional). Orients the light from the clock (local +Z toward the sun; the light shines along local -Z), drives energy/colour (white by day, warm and dim at the horizon) and the `EnvironmentComponent`'s ambient light. |
 | `SkyDomeComponent` | Everywhere | Builds a camera-following, world-axis-aligned sphere (`SkyDomeMesh`, `LocalOnly` + `NonPersistent`) and feeds the embedded sky shader. Set `ShaderUri` to override the shader (default `shader://v12/sky`, registered automatically from the embedded GLSL). |
 
 The clock is the only synced state (one `double` per tick). Sun and sky are
-presentation and run on every peer.
+presentation and run on every peer. Hold `F12` (configurable via `TimeWarpKey`)
+to fast-forward the clock by `TimeWarpMultiplier` (45x by default) while held:
+a 24-minute day sweeps in about 32 seconds.
 
 ## Solar model
 

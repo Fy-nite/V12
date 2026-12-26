@@ -4,6 +4,7 @@ using System.Numerics;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
+using V12.Core.Input;
 using V12.Core.Networking;
 using V12.Core.UI;
 
@@ -32,6 +33,16 @@ namespace V12.Simulation.Components
         private float _axialTiltDegrees = 23.44f;
         private double _startDayOfYear = 172.0;
         private double _worldTime;
+        private float _timeWarpMultiplier = 45f;
+        private InputKey _timeWarpKey = InputKey.F12;
+        private bool _timeWarpEnabled = true;
+
+        private InputService? _input;
+        private InputActionMap? _actions;
+        private bool _inputLookedUp;
+        private bool _clockSeeded;
+        private double _clockSeconds;
+        private double _lastSimulationTime;
 
         public override string Name => "World Clock";
         public override string Description => "Deterministic simulation clock: day length, local time, season and sun direction";
@@ -72,6 +83,33 @@ namespace V12.Simulation.Components
         }
 
         /// <summary>
+        /// How fast time runs while <see cref="TimeWarpKey"/> is held. 45 turns a
+        /// 24-minute day into a 32-second sweep of the sun and sky.
+        /// </summary>
+        public float TimeWarpMultiplier
+        {
+            get => _timeWarpMultiplier;
+            set => _timeWarpMultiplier = Math.Clamp(value, 1f, 120f);
+        }
+
+        /// <summary>Keyboard key that fast-forwards the clock while held.</summary>
+        public InputKey TimeWarpKey
+        {
+            get => _timeWarpKey;
+            set => _timeWarpKey = value;
+        }
+
+        /// <summary>Turn the hold-to-fast-forward clock key off without clearing its binding.</summary>
+        public bool TimeWarpEnabled
+        {
+            get => _timeWarpEnabled;
+            set => _timeWarpEnabled = value;
+        }
+
+        /// <summary>True while the time-warp key is held and the clock is running fast.</summary>
+        public bool IsTimeWarpActive { get; private set; }
+
+        /// <summary>
         /// World time in seconds since the clock started. Advanced by the
         /// simulating peer from the simulation clock and replicated to every
         /// peer; midnight at the clock's start hour is time zero's phase.
@@ -110,6 +148,37 @@ namespace V12.Simulation.Components
         public SolarSample Sample()
             => SolarClock.Sample(_worldTime, _dayLengthSeconds, _startHour, _latitudeDegrees, _axialTiltDegrees, _startDayOfYear);
 
+        public override void OnAttach(IWorldElement worldElement)
+        {
+            base.OnAttach(worldElement);
+            ResolveInput();
+        }
+
+        public override void OnDetach(IWorldElement worldElement)
+        {
+            if (_actions is not null && _input is not null)
+                _actions.Detach(_input);
+            _actions = null;
+            _input = null;
+            _inputLookedUp = false;
+            _clockSeeded = false;
+            IsTimeWarpActive = false;
+            base.OnDetach(worldElement);
+        }
+
+        private void ResolveInput()
+        {
+            if (_actions is not null || _inputLookedUp) return;
+            _input = GameRoot.Instance?.Registry.Get<InputService>();
+            if (_input is null) return;
+
+            _inputLookedUp = true;
+            var actions = new InputActionMap { Name = $"WorldClock:{Owner?.Id ?? 0}" };
+            actions.BindButton("TimeWarp", TimeWarpKey);
+            actions.Attach(_input);
+            _actions = actions;
+        }
+
         public override void Update(float deltaTime)
         {
             // Default Simulator scope: only the peer that simulates this element
@@ -117,7 +186,34 @@ namespace V12.Simulation.Components
             var root = GameRoot.Instance;
             if (root == null) return;
 
-            WorldTime = root.SimulationTime;
+            ResolveInput();
+            _actions?.Update(deltaTime);
+
+            bool warp = _timeWarpEnabled && _actions?.GetButton("TimeWarp") == true;
+            IsTimeWarpActive = warp;
+
+            double simTime = root.SimulationTime;
+            if (!_clockSeeded)
+            {
+                _clockSeeded = true;
+                _clockSeconds = _worldTime;
+                _lastSimulationTime = simTime;
+            }
+
+            double simDelta = simTime - _lastSimulationTime;
+            if (!double.IsFinite(simDelta) || simDelta < 0.0) simDelta = 0.0;
+            _lastSimulationTime = simTime;
+
+            // Normal speed tracks the simulation clock exactly. Holding the warp
+            // key adds (multiplier - 1) x real step so the clock runs at the full
+            // multiplier while held, then drops straight back to normal.
+            double step = simDelta;
+            if (warp && deltaTime > 0f)
+                step += deltaTime * (Math.Clamp(_timeWarpMultiplier, 1f, 120f) - 1.0);
+            if (step > 0.0)
+                _clockSeconds += step;
+
+            WorldTime = _clockSeconds;
         }
 
         public override void BuildInspector(IInspector inspector)
@@ -128,9 +224,17 @@ namespace V12.Simulation.Components
             inspector.Float("Latitude (deg)", () => LatitudeDegrees, v => LatitudeDegrees = v);
             inspector.Float("Axial Tilt (deg)", () => AxialTiltDegrees, v => AxialTiltDegrees = v);
             inspector.Float("Start Day of Year", () => (float)StartDayOfYear, v => StartDayOfYear = v);
+            inspector.Float("Time Warp x", () => TimeWarpMultiplier, v => TimeWarpMultiplier = v);
+            inspector.String("Time Warp Key", () => TimeWarpKey.ToString(), v =>
+            {
+                if (Enum.TryParse<InputKey>(v, ignoreCase: true, out var key))
+                    TimeWarpKey = key;
+            });
+            inspector.Bool("Time Warp Enabled", () => TimeWarpEnabled, v => TimeWarpEnabled = v);
             inspector.Section("Now");
             var now = Sample();
             inspector.ReadOnly("World Time (s)", _worldTime.ToString("F1", CultureInfo.InvariantCulture));
+            inspector.ReadOnly("Time Warp Active", IsTimeWarpActive ? "yes" : "no");
             inspector.ReadOnly("Local Time", now.TimeText);
             inspector.ReadOnly("Sun Elevation", now.SunElevationDegrees.ToString("F1", CultureInfo.InvariantCulture) + " deg");
             inspector.ReadOnly("Daylight", now.Daylight.ToString("F2", CultureInfo.InvariantCulture));
