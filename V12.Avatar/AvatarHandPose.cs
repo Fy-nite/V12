@@ -116,10 +116,12 @@ public static class AvatarHandPose
             return false;
         Vector3 palmAxis = cross / crossLength * PalmSign(side);
 
-        // Thumb: three OpenXR segments (metacarpal, proximal, distal) spread
-        // across the model's four thumb bones; the distal direction is shared
-        // by its intermediate and distal bones.
+        // Thumb: the rig has a carpal base bone (wrist -> thumb metacarpal
+        // base, the OpenXR ThumbMetacarpal joint) followed by the three
+        // OpenXR thumb segments: CMC -> MCP, MCP -> IP, IP -> tip.
         if (!TrySegment(joints, sideAxis, upAxis, palmAxis,
+                XRHandJoint.Wrist, XRHandJoint.ThumbMetacarpal, out Vector3 tBase)
+            || !TrySegment(joints, sideAxis, upAxis, palmAxis,
                 XRHandJoint.ThumbMetacarpal, XRHandJoint.ThumbProximal, out Vector3 t0)
             || !TrySegment(joints, sideAxis, upAxis, palmAxis,
                 XRHandJoint.ThumbProximal, XRHandJoint.ThumbDistal, out Vector3 t1)
@@ -128,9 +130,9 @@ public static class AvatarHandPose
             return false;
 
         Span<Vector3> directions = stackalloc Vector3[DirectionCount];
-        directions[0] = t0;
-        directions[1] = t1;
-        directions[2] = t2;
+        directions[0] = tBase;
+        directions[1] = t0;
+        directions[2] = t1;
         directions[3] = t2;
 
         for (int finger = Index; finger <= Little; finger++)
@@ -490,5 +492,160 @@ public static class AvatarHandRig
                 solver.RotateBone(bone, AvatarHandPose.ShortestArc(current, target));
             }
         }
+    }
+
+    /// <summary>
+    /// Aims the finger bones at tracked canonical directions with a consistent
+    /// finger-plane roll. Segment +Y follows the target direction and the
+    /// lateral axis follows the finger's bend plane (estimated from the PIP and
+    /// DIP bends, falling back to the transported rest hinge when straight), so
+    /// shortest-arc twist cannot accumulate down a finger. The first bone of
+    /// each finger (metacarpal, and the thumb's carpal base) only takes the
+    /// shortest-arc aim so palm/thenar skin is not rolled by finger spread.
+    /// </summary>
+    public static void ApplyTracked(
+        SkeletalPoseSolver solver,
+        ReadOnlySpan<int> fingerBones,
+        HandSide side,
+        ReadOnlySpan<Vector3> canonicalDirections,
+        ReadOnlySpan<Vector3> restCanonical)
+    {
+        if (solver is null
+            || fingerBones.Length < AvatarHandPose.DirectionCount
+            || canonicalDirections.Length < AvatarHandPose.DirectionCount
+            || restCanonical.Length < AvatarHandPose.DirectionCount)
+            return;
+
+        Span<Vector3> target = stackalloc Vector3[AvatarHandPose.SegmentsPerFinger];
+        Span<Vector3> rest = stackalloc Vector3[AvatarHandPose.SegmentsPerFinger];
+        Span<Vector3> restLateral = stackalloc Vector3[AvatarHandPose.SegmentsPerFinger];
+        Span<Matrix4x4> absolute = stackalloc Matrix4x4[AvatarHandPose.SegmentsPerFinger];
+
+        for (int finger = 0; finger < AvatarHandPose.FingerCount; finger++)
+        {
+            int offset = finger * AvatarHandPose.SegmentsPerFinger;
+            for (int s = 0; s < AvatarHandPose.SegmentsPerFinger; s++)
+            {
+                Vector3 t = canonicalDirections[offset + s];
+                Vector3 d = restCanonical[offset + s];
+                t = t.LengthSquared() > 1e-12f ? Vector3.Normalize(t) : Vector3.UnitY;
+                d = d.LengthSquared() > 1e-12f ? Vector3.Normalize(d) : Vector3.UnitY;
+                target[s] = t;
+                rest[s] = d;
+
+                Vector3 lateral = Vector3.Cross(d, Vector3.UnitZ);
+                if (lateral.LengthSquared() < 1e-8f)
+                    lateral = Vector3.Cross(d, Vector3.UnitX);
+                restLateral[s] = lateral.LengthSquared() > 1e-12f
+                    ? Vector3.Normalize(lateral)
+                    : Vector3.UnitX;
+            }
+
+            // Finger-plane hinge in canonical space: the PIP and DIP bends
+            // describe the plane the phalanges flex in. The rest hinge is the
+            // proximal bone's lateral axis carried by its own swing, which is
+            // also the fallback when the finger is straight.
+            Vector3 fallbackHinge = Vector3.Normalize(Vector3.Transform(
+                restLateral[1], AvatarHandPose.ShortestArc(rest[1], target[1])));
+            Vector3 bend = Vector3.Cross(target[1], target[2])
+                           + Vector3.Cross(target[2], target[3]);
+            float bendLength = bend.Length();
+            float bendWeight = Math.Clamp((bendLength - 0.03f) / 0.12f, 0f, 1f);
+            Vector3 hinge = fallbackHinge;
+            if (bendWeight > 0f)
+            {
+                Vector3 bendHinge = bend / bendLength;
+                if (Vector3.Dot(bendHinge, fallbackHinge) < 0f)
+                    bendHinge = -bendHinge;
+                hinge = fallbackHinge * (1f - bendWeight) + bendHinge * bendWeight;
+            }
+            hinge = hinge.LengthSquared() > 1e-10f ? Vector3.Normalize(hinge) : Vector3.UnitX;
+
+            for (int s = 0; s < AvatarHandPose.SegmentsPerFinger; s++)
+            {
+                Matrix4x4 canonicalRotation;
+                if (s == 0)
+                {
+                    canonicalRotation = Matrix4x4.CreateFromQuaternion(AvatarHandPose.ShortestArc(rest[s], target[s]));
+                }
+                else
+                {
+                    Vector3 lateral = hinge - target[s] * Vector3.Dot(hinge, target[s]);
+                    float lateralLength = lateral.Length();
+                    if (lateralLength < 1e-5f)
+                    {
+                        lateral = Vector3.TransformNormal(
+                            restLateral[s], Matrix4x4.CreateFromQuaternion(AvatarHandPose.ShortestArc(rest[s], target[s])));
+                        lateral -= target[s] * Vector3.Dot(lateral, target[s]);
+                        lateralLength = lateral.Length();
+                    }
+
+                    if (lateralLength < 1e-5f)
+                    {
+                        canonicalRotation = Matrix4x4.CreateFromQuaternion(AvatarHandPose.ShortestArc(rest[s], target[s]));
+                    }
+                    else
+                    {
+                        lateral /= lateralLength;
+                        Matrix4x4 restFrame = FrameRows(restLateral[s], rest[s]);
+                        Matrix4x4 targetFrame = FrameRows(lateral, target[s]);
+                        canonicalRotation = Matrix4x4.Transpose(restFrame) * targetFrame;
+                    }
+                }
+
+                Matrix4x4 modelRotation = CanonicalRotationToModel(canonicalRotation, side);
+                Quaternion rotation = Quaternion.CreateFromRotationMatrix(modelRotation);
+                rotation = rotation.LengthSquared() > 1e-12f
+                    ? Quaternion.Normalize(rotation)
+                    : Quaternion.Identity;
+                absolute[s] = Matrix4x4.CreateFromQuaternion(rotation);
+            }
+
+            Matrix4x4 previous = Matrix4x4.Identity;
+            bool hasPrevious = false;
+            for (int s = 0; s < AvatarHandPose.SegmentsPerFinger; s++)
+            {
+                int bone = fingerBones[offset + s];
+                if (bone < 0)
+                {
+                    hasPrevious = false;
+                    continue;
+                }
+
+                Matrix4x4 delta = hasPrevious
+                    ? Matrix4x4.Transpose(previous) * absolute[s]
+                    : absolute[s];
+                previous = absolute[s];
+                hasPrevious = true;
+                Quaternion rotation = Quaternion.CreateFromRotationMatrix(delta);
+                if (rotation.LengthSquared() > 1e-12f)
+                    solver.RotateBone(bone, Quaternion.Normalize(rotation));
+            }
+        }
+    }
+
+    private static Matrix4x4 FrameRows(Vector3 lateral, Vector3 axis)
+    {
+        Vector3 normal = Vector3.Cross(lateral, axis);
+        var frame = new Matrix4x4
+        {
+            M11 = lateral.X, M12 = lateral.Y, M13 = lateral.Z,
+            M21 = axis.X, M22 = axis.Y, M23 = axis.Z,
+            M31 = normal.X, M32 = normal.Y, M33 = normal.Z,
+            M44 = 1f,
+        };
+        return frame;
+    }
+
+    private static Matrix4x4 CanonicalRotationToModel(Matrix4x4 rotation, HandSide side)
+    {
+        if (side == HandSide.Right)
+            return rotation;
+
+        // Left model = canonical mirrored across X: M * R * M, M = diag(-1,1,1,1).
+        Matrix4x4 m = rotation;
+        m.M12 = -m.M12; m.M13 = -m.M13; m.M14 = -m.M14;
+        m.M21 = -m.M21; m.M31 = -m.M31; m.M41 = -m.M41;
+        return m;
     }
 }

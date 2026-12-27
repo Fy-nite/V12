@@ -117,7 +117,8 @@ namespace V12.Avatar.Components
                 return;
 
             byte[]? packed = Side == HandSide.Left ? _avatar.LeftHandPose : _avatar.RightHandPose;
-            if (packed is not null && AvatarHandPose.IsValidPacked(packed))
+            bool tracked = packed is not null && AvatarHandPose.IsValidPacked(packed);
+            if (tracked)
             {
                 AvatarHandPose.Decode(packed, _directions);
             }
@@ -130,7 +131,10 @@ namespace V12.Avatar.Components
             }
 
             _solver.Compose(locals, parents);
-            AvatarHandRig.Apply(_solver, _fingerBones, Side, _directions);
+            if (tracked)
+                AvatarHandRig.ApplyTracked(_solver, _fingerBones, Side, _directions, _restCanonical);
+            else
+                AvatarHandRig.Apply(_solver, _fingerBones, Side, _directions);
             _solver.WriteLocals();
         }
 

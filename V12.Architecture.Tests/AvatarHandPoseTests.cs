@@ -617,6 +617,82 @@ public sealed class AvatarHandPoseTests
         }
     }
 
+    [Fact]
+    public void TrackedPose_KeepsPhalangesRollAlignedToTheFingerPlane()
+    {
+        foreach ((string path, HandSide side) in new[]
+                 {
+                     (RightHandPath, HandSide.Right),
+                     (LeftHandPath, HandSide.Left),
+                 })
+        {
+            SkeletonAsset asset = LoadHand(path);
+            var rig = CreateHandRig(asset, side);
+            int[] bones = ResolveBones(asset);
+            var rest = new Vector3[AvatarHandPose.DirectionCount];
+            Assert.True(AvatarHandRig.ReadRestCanonical(asset, bones, side, rest));
+
+            // Spread + curl in each finger's own plane: the old per-bone shortest
+            // arc accumulated roll down the finger, twisting the phalanges around
+            // their own axes. Every phalanx must share the finger's plane normal.
+            var dirs = new Vector3[AvatarHandPose.DirectionCount];
+            var relaxed = new Vector3[AvatarHandPose.DirectionCount];
+            AvatarHandPose.BuildBasePose(AvatarHandBasePose.Relaxed, rest, relaxed);
+            Array.Copy(relaxed, dirs, 4);
+            float[] fans = { 0f, 0.20f, 0.08f, -0.08f, -0.28f };
+            float[] curl = { 60f, 70f, 35f };
+            for (int finger = AvatarHandPose.Index; finger <= AvatarHandPose.Little; finger++)
+            {
+                int offset = finger * AvatarHandPose.SegmentsPerFinger;
+                Vector3 b = D(fans[finger], 1f, 0.03f);
+                Vector3 hinge = Vector3.Normalize(Vector3.Cross(b, Vector3.UnitZ));
+                dirs[offset + 0] = D(fans[finger] * 0.7f, 1f, 0.015f);
+                float cumulative = 0f;
+                for (int segment = 1; segment < 4; segment++)
+                {
+                    cumulative += curl[segment - 1] * MathF.PI / 180f;
+                    dirs[offset + segment] = Vector3.Normalize(
+                        Vector3.Transform(b, Quaternion.CreateFromAxisAngle(hinge, cumulative)));
+                }
+            }
+
+            XRHandJointSample[] joints = BuildSyntheticJoints(side, dirs);
+            var packed = new byte[AvatarHandPose.PackedLength];
+            Assert.True(AvatarHandPose.TryCapture(joints, side, packed));
+            if (side == HandSide.Left)
+                rig.Avatar.LeftHandPose = packed;
+            else
+                rig.Avatar.RightHandPose = packed;
+            rig.Presenter.Update(0f);
+            rig.Manager.Update(1f / 60f);
+
+            var parents = asset.BoneParents.ToArray();
+            Matrix4x4[] restModel = SkeletalIk.ComposeModel(asset.ReferenceLocals.ToArray(), parents);
+            Matrix4x4[] posedModel = SkeletalIk.ComposeModel(rig.Manager.BoneLocals, parents);
+            for (int finger = AvatarHandPose.Index; finger <= AvatarHandPose.Little; finger++)
+            {
+                int offset = finger * AvatarHandPose.SegmentsPerFinger;
+                Vector3 previousLateral = default;
+                for (int segment = 1; segment < 4; segment++)
+                {
+                    int bone = bones[offset + segment];
+                    Matrix4x4 rotation = Matrix4x4.Invert(restModel[bone], out var inverse)
+                        ? inverse * posedModel[bone]
+                        : Matrix4x4.Identity;
+                    Vector3 restDir = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, restModel[bone]));
+                    Vector3 restLateral = Vector3.Normalize(Vector3.Cross(restDir, Vector3.UnitZ));
+                    Vector3 lateral = Vector3.Normalize(Vector3.TransformNormal(restLateral, rotation));
+                    if (segment > 1)
+                    {
+                        Assert.True(Vector3.Dot(previousLateral, lateral) > 0.999f,
+                            $"{side} finger {finger} segment {segment} lateral {lateral} vs previous {previousLateral} (dot {Vector3.Dot(previousLateral, lateral):F3})");
+                    }
+                    previousLateral = lateral;
+                }
+            }
+        }
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static string RepoRoot()
@@ -646,8 +722,8 @@ public sealed class AvatarHandPoseTests
 
     private static Vector3[] SampleDirections() => new[]
     {
-        // Thumb: captured directions 2 and 3 share the distal segment.
-        D(0.72f, 0.62f, 0.30f), D(0.60f, 0.72f, 0.35f), D(0.50f, 0.80f, 0.34f), D(0.50f, 0.80f, 0.34f),
+        // Thumb: carpal base (wrist -> CMC), then CMC -> MCP, MCP -> IP, IP -> tip.
+        D(0.82f, 0.52f, 0.22f), D(0.72f, 0.66f, 0.20f), D(0.62f, 0.75f, 0.22f), D(0.54f, 0.81f, 0.22f),
         D(0.24f, 0.95f, 0.20f), D(0.22f, 0.97f, 0.12f), D(0.20f, 0.98f, 0.04f), D(0.18f, 0.98f, 0.06f),
         D(0.05f, 0.98f, 0.18f), D(0.04f, 0.97f, 0.24f), D(0.03f, 0.97f, 0.16f), D(0.02f, 0.98f, 0.18f),
         D(-0.12f, 0.98f, 0.14f), D(-0.13f, 0.97f, 0.20f), D(-0.14f, 0.97f, 0.12f), D(-0.15f, 0.98f, 0.10f),
@@ -686,10 +762,16 @@ public sealed class AvatarHandPoseTests
         Set(XRHandJoint.MiddleProximal, new Vector3(0f, 0.08f, 0f));
         Set(XRHandJoint.LittleProximal, new Vector3(-0.032f, 0.08f, 0f));
 
-        Set(XRHandJoint.ThumbMetacarpal, new Vector3(0.02f, 0.02f, 0.005f));
-        Set(XRHandJoint.ThumbProximal, new Vector3(0.02f, 0.02f, 0.005f) + dirs[0] * 0.036f);
-        Set(XRHandJoint.ThumbDistal, new Vector3(0.02f, 0.02f, 0.005f) + dirs[0] * 0.036f + dirs[1] * 0.034f);
-        Set(XRHandJoint.ThumbTip, new Vector3(0.02f, 0.02f, 0.005f) + dirs[0] * 0.036f + dirs[1] * 0.034f + dirs[2] * 0.021f);
+        // OpenXR's ThumbMetacarpal joint is the thumb CMC: the rig's thumb
+        // carpal base bone runs from the wrist to it, then the three OpenXR
+        // segments (CMC -> MCP -> IP -> tip) follow.
+        Vector3 thumbBase = dirs[0] * 0.032f;
+        Vector3 thumbProximal = thumbBase + dirs[1] * 0.036f;
+        Vector3 thumbDistal = thumbProximal + dirs[2] * 0.024f;
+        Set(XRHandJoint.ThumbMetacarpal, thumbBase);
+        Set(XRHandJoint.ThumbProximal, thumbProximal);
+        Set(XRHandJoint.ThumbDistal, thumbDistal);
+        Set(XRHandJoint.ThumbTip, thumbDistal + dirs[3] * 0.020f);
 
         SetFinger(XRHandJoint.IndexMetacarpal, new Vector3(0.032f, 0.08f, 0f), dirs, AvatarHandPose.Index, 0.08f, 0.08f);
         SetFinger(XRHandJoint.MiddleMetacarpal, new Vector3(0f, 0.08f, 0f), dirs, AvatarHandPose.Middle, 0.085f, 0.08f);
