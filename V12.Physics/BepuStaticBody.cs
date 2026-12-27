@@ -60,6 +60,15 @@ internal sealed class BepuStaticBody : IPhysicsBody
     public float Mass { get => 0f; set { } }
     public float GravityScale { get => 0f; set { } }
 
+    private uint _collisionMask = CollisionContext.Unrestricted;
+
+    /// <summary>Collision filter bitmask; 0 normalizes to unrestricted.</summary>
+    public uint CollisionMask
+    {
+        get => _collisionMask;
+        set => _collisionMask = value == 0u ? CollisionContext.Unrestricted : value;
+    }
+
     public void AddForce(Vector3 force) { }
     public void AddTorque(Vector3 torque) { }
     public void AddImpulse(Vector3 impulse) { }

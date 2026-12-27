@@ -1,6 +1,6 @@
 # Scene switching and world sessions
 
-> Last updated: 2026-11-26
+> Last updated: 2026-12-28
 >
 > How V12 loads, focuses, hides and unloads worlds, how a
 > button -> loading scene -> game transition is put together, and what happens to
@@ -523,6 +523,21 @@ feedback in a headset. Prefer:
 - A focused client world is `WorldAuthority.Remote`: visible, subscribed, but not
   part of `ActiveWorlds`. Systems that must find its elements need the
   loaded-world query or the session directly.
+- A session with no `NetworkWorldLink` sends nothing: its `DirtyTracker` drains
+  unsent and its `SyncChannel` has no sender. `WorldSession.SyncEnabled=false`
+  also keeps a session out of the legacy `GameRoot.SetupNetworking` global
+  tracker and out of session component tracking. `LocalOnlyComponent` subtrees
+  are excluded from every path (snapshot, deltas, component removals, runtime
+  component tracking, session `SyncChannel` registration); values claimed by a
+  session channel leave the process-wide default registry.
+- `WorldSession.SuppressReplication(element)` / `ClearReplicationSuppression`
+  hold back one element's pose, `[Sync]` polling and scoped `SyncValue` flushes
+  until cleared. This is how a local avatar stops replicating while it is in a
+  private zone (see the doorway milestone test). It is local state: remote peers
+  keep the last pose they received.
+- Each `WorldSession` owns one `PhysicsMask` bit; worlds only interact
+  physically where masks overlap. See §10.4 and the world URI/listing APIs in
+  §11 (`ListWorlds`, `TryResolveWorldUri`, `TryResolveUri`).
 
 ## 10. Known gaps and caveats
 
@@ -537,10 +552,19 @@ feedback in a headset. Prefer:
    explicit cleanup. In particular, physics bodies live on `PhysicsBodyComponent`
    and are not walked on either path. The SpaceFlight sample notes that the
    engine does not yet expose a world clear that destroys old physics bodies.
-4. **Physics is one global simulation.** All worlds share `PhysicsService`.
-   Hiding a world stops its update pass but does not remove bodies that already
-   exist. A paused world can therefore still collide with the active one if their
-   geometry overlaps.
+4. **Physics is one global simulation, separated by collision masks.**
+   All worlds share `PhysicsService`, and two colliders interact only when their
+   `CollisionMask`s overlap (`(a & b) != 0`; 0 means unrestricted). Every world
+   session gets its own auto-assigned `PhysicsMask` bit on open; bodies inherit
+   it unless `PhysicsBodyComponent.CollisionMask` overrides them. A world that
+   stops being processed (hidden with `Paused`, `TickingEnabled=false`, or a
+   replica whose remote simulation is off) releases its bodies, so its geometry
+   stops colliding with worlds that are still running; bodies are recreated from
+   the element poses when the world resumes. The persistent player body is an
+   exception by design: `SpawnPlayer3D` stamps the focused world's mask once at
+   spawn and focus changes never rewrite it — call
+   `GameRoot.SetPlayerPhysicsMask` (or write the component) to change it at
+   runtime (for example when a doorway swaps the player into a room's mask).
 5. **Camera fallback is simple.** Any explicit `RenderViewComponent` disables the
    current-camera fallback. During a transition, decide which view owns the
    frame instead of relying on several `IsCurrent` cameras.
@@ -568,6 +592,13 @@ world, or keep level content in one world and swap its contents in place.
 | `WorldContentSwap.Replace` | Detach old components and replace a world's tree in place. |
 | `SceneBinder` | Bind C# handlers to authored elements by name, path, tag or predicate. |
 | `RenderViewComponent` | Explicit world/camera/layer view for transitions and previews. |
+| `GameRoot.ListWorlds` / `WorldManager.ListWorlds` | Snapshot of every open session: `WorldUri`, state, `PhysicsMask`, sync flags. |
+| `GameRoot.TryResolveWorldUri` / `TryResolveUri` | Pure-read lookup of a world or world + element by `world://` URI (`v12world://` alias accepted). |
+| `World.WorldName` / `World.NameChanged` / `WorldManager.WorldRenamed` | Rename with events; name-form URIs follow the rename, id-form URIs stay stable. |
+| `GameRoot.TransferElement` | The explicit cross-world move; implicit `AddElement`/`AddChild` across worlds are refused. |
+| `WorldSession.PhysicsMask` / `PhysicsBodyComponent.CollisionMask` | Session collision bitmask and per-body override (0 = inherit). |
+| `GameRoot.SetPlayerPhysicsMask` | Runtime player mask, independent of focus. |
+| `WorldSession.SuppressReplication` / `ClearReplicationSuppression` | Hold back one element's pose, `[Sync]` values and `SyncValue` flushes locally. |
 
 ## 12. Related docs
 

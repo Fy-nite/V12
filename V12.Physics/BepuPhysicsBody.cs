@@ -27,6 +27,15 @@ internal sealed class BepuPhysicsBody : IPhysicsBody
     public float GroundProbeDistance { get; set; }
     public float GravityScale { get; set; } = 1f;
 
+    private uint _collisionMask = CollisionContext.Unrestricted;
+
+    /// <summary>Collision filter bitmask; 0 normalizes to unrestricted.</summary>
+    public uint CollisionMask
+    {
+        get => _collisionMask;
+        set => _collisionMask = value == 0u ? CollisionContext.Unrestricted : value;
+    }
+
     private readonly CollidableDescription _collidable;
     private readonly BodyActivityDescription _activity;
     private readonly MeshShape _shape;
@@ -60,25 +69,45 @@ internal sealed class BepuPhysicsBody : IPhysicsBody
         get => Simulation.Bodies[Handle].Pose.Position;
         // Waking on pose/velocity writes is required: bodies sleep after
         // resting, and writing a sleeping body's pose does not wake it.
-        set { var b = Simulation.Bodies[Handle]; b.Pose.Position = value; b.Awake = true; }
+        set { var b = Simulation.Bodies[Handle]; b.Pose.Position = value; Wake(); }
     }
 
     public Quaternion Rotation
     {
         get => Simulation.Bodies[Handle].Pose.Orientation;
-        set { var b = Simulation.Bodies[Handle]; b.Pose.Orientation = value; b.Awake = true; }
+        set { var b = Simulation.Bodies[Handle]; b.Pose.Orientation = value; Wake(); }
     }
 
     public Vector3 LinearVelocity
     {
         get => Simulation.Bodies[Handle].Velocity.Linear;
-        set { var b = Simulation.Bodies[Handle]; b.Velocity.Linear = value; b.Awake = true; }
+        set { var b = Simulation.Bodies[Handle]; b.Velocity.Linear = value; Wake(); }
     }
 
     public Vector3 AngularVelocity
     {
         get => Simulation.Bodies[Handle].Velocity.Angular;
-        set { var b = Simulation.Bodies[Handle]; b.Velocity.Angular = value; b.Awake = true; }
+        set { var b = Simulation.Bodies[Handle]; b.Velocity.Angular = value; Wake(); }
+    }
+
+    /// <summary>
+    /// Wake a sleeping body. Setting <see cref="BodyReference.Awake"/> alone can
+    /// leave a body in the sleeping set when it was slept by an island and the
+    /// write lands between steps; the awakener handles the move into the active
+    /// set explicitly, so pose/velocity writes and impulses always revive it.
+    /// </summary>
+    private void Wake()
+    {
+        Simulation.Awakener.AwakenBody(Handle);
+        if (!Simulation.Bodies.BodyExists(Handle)) return;
+
+        // Reset sleep candidacy as well. A body that was resting has its
+        // "timesteps under threshold" counter at the sleeping threshold; without
+        // this reset the sleeper puts the just-woken body straight back to sleep
+        // before integration can apply gravity or the new velocity.
+        var body = Simulation.Bodies[Handle];
+        body.Activity.TimestepsUnderThresholdCount = 0;
+        body.Activity.SleepCandidate = false;
     }
 
     public float Mass
@@ -94,7 +123,7 @@ internal sealed class BepuPhysicsBody : IPhysicsBody
             if (LockRotation)
                 inertia.InverseInertiaTensor = default;
             b.SetLocalInertia(inertia);
-            b.Awake = true;
+            Wake();
         }
     }
 
@@ -104,7 +133,7 @@ internal sealed class BepuPhysicsBody : IPhysicsBody
         b.ApplyLinearImpulse(impulse);
         // ApplyLinearImpulse explicitly does not wake the body; do it ourselves
         // so an impulse on a resting body is honored.
-        b.Awake = true;
+        Wake();
     }
 
     public void AddForce(Vector3 force)
@@ -116,7 +145,7 @@ internal sealed class BepuPhysicsBody : IPhysicsBody
     {
         var b = Simulation.Bodies[Handle];
         b.ApplyAngularImpulse(impulse);
-        b.Awake = true;
+        Wake();
     }
 
     public void AddTorque(Vector3 torque)
@@ -166,7 +195,7 @@ internal sealed class BepuPhysicsBody : IPhysicsBody
             b.ApplyLinearImpulse(_pendingForce * deltaTime);
         if (_pendingTorque != Vector3.Zero)
             b.ApplyAngularImpulse(_pendingTorque * deltaTime);
-        b.Awake = true;
+        Wake();
 
         _pendingForce = Vector3.Zero;
         _pendingTorque = Vector3.Zero;

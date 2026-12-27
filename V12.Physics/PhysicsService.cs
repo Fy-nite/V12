@@ -202,6 +202,8 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
             {
                 IgnoreHandle = body.Handle,
                 IgnoreTriggers = _collisions,
+                Masks = _collisions,
+                RayMask = body.CollisionMask,
             };
             Simulation.RayCast(position, down, body.GroundProbeDistance, _bufferPool!, ref handler);
             body.IsOnFloor = handler.HitFound && handler.T <= body.GroundProbeDistance;
@@ -225,6 +227,7 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
             if (!TryGetPoseAndShape(trigger, out var pose, out var shapeIndex))
                 continue;
 
+            uint triggerMask = EffectiveMaskOf(trigger);
             Simulation!.Shapes.UpdateBounds(pose, shapeIndex, out var bounds);
             _overlapScratch.Clear();
             var enumerator = new BroadPhaseOverlapEnumerator { Results = _overlapScratch };
@@ -232,6 +235,10 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
 
             foreach (var collidable in _overlapScratch)
             {
+                // A trigger separated by non-overlapping collision masks must not
+                // fire enter/exit events either, not only skip contact response.
+                if (!_collisions.InteractsWith(collidable, triggerMask))
+                    continue;
                 if (!TryGetBody(collidable, out _, out long otherId) || otherId == triggerId)
                     continue;
 
@@ -335,6 +342,13 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
 
         body = null!;
         return false;
+    }
+
+    private uint EffectiveMaskOf(IPhysicsBody body)
+    {
+        if (body is BepuPhysicsBody b) return _collisions.BodyMask(b.Handle);
+        if (body is BepuStaticBody s) return _collisions.StaticMask(s.Handle);
+        return CollisionContext.Unrestricted;
     }
 
     private void ReleaseTriggerPairs(long id, IPhysicsBody destroyed)
@@ -455,6 +469,8 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
         _bodyMap[id] = body;
         _bodiesByHandle[handle] = body;
         _collisions.SetBody(handle, desc.IsTrigger);
+        body.CollisionMask = desc.CollisionMask;
+        _collisions.SetBodyMask(handle, desc.CollisionMask);
         if (desc.IsTrigger)
             _triggers[id] = body;
         return body;
@@ -471,9 +487,25 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
         _staticMap[id] = body;
         _staticsByHandle[handle] = body;
         _collisions.SetStatic(handle, desc.IsTrigger);
+        body.CollisionMask = desc.CollisionMask;
+        _collisions.SetStaticMask(handle, desc.CollisionMask);
         if (desc.IsTrigger)
             _triggers[id] = body;
         return body;
+    }
+
+    void IPhysicsBackend.SetCollisionMask(IPhysicsBody body, uint mask)
+    {
+        if (body is BepuPhysicsBody b)
+        {
+            b.CollisionMask = mask;
+            _collisions.SetBodyMask(b.Handle, mask);
+        }
+        else if (body is BepuStaticBody s)
+        {
+            s.CollisionMask = mask;
+            _collisions.SetStaticMask(s.Handle, mask);
+        }
     }
 
     void IPhysicsBackend.DestroyBody(IPhysicsBody body)
@@ -596,19 +628,22 @@ public sealed class PhysicsService : IGameService, IPhysicsBackend, IGravityFiel
     }
 
     bool IPhysicsBackend.Raycast(in Ray ray, out RaycastHit hit)
-        => RaycastInternal(ray, ignore: null, out hit);
+        => RaycastInternal(ray, ignore: null, CollisionContext.Unrestricted, out hit);
 
     bool IPhysicsBackend.Raycast(in Ray ray, IPhysicsBody? ignore, out RaycastHit hit)
-        => RaycastInternal(ray, ignore as BepuPhysicsBody, out hit);
+        => RaycastInternal(ray, ignore as BepuPhysicsBody, CollisionContext.Unrestricted, out hit);
 
-    private bool RaycastInternal(in Ray ray, BepuPhysicsBody? ignore, out RaycastHit hit)
+    bool IPhysicsBackend.Raycast(in Ray ray, IPhysicsBody? ignore, uint mask, out RaycastHit hit)
+        => RaycastInternal(ray, ignore as BepuPhysicsBody, mask, out hit);
+
+    private bool RaycastInternal(in Ray ray, BepuPhysicsBody? ignore, uint mask, out RaycastHit hit)
     {
         hit = default;
         if (Simulation == null || _bufferPool == null) return false;
 
         using var _zone = V12Profiler.BeginZone("Physics.Raycast", V12Profiler.Colors.Physics);
 
-        var hitHandler = new RayHitHandler();
+        var hitHandler = new RayHitHandler { Masks = _collisions, RayMask = mask };
         if (ignore is not null)
             hitHandler.IgnoreHandle = ignore.Handle;
         Simulation.RayCast(ray.Origin, ray.Direction, ray.MaxDistance, _bufferPool, ref hitHandler);
@@ -714,19 +749,25 @@ internal struct RayHitHandler : IRayHitHandler
     /// <summary>Skip trigger colliders for probes that must only find solid ground.</summary>
     public CollisionContext? IgnoreTriggers;
 
+    /// <summary>Collision masks to compare the ray's mask against; null means no mask filtering.</summary>
+    public CollisionContext? Masks;
+
+    /// <summary>The ray's own collision mask. 0 is treated as unrestricted.</summary>
+    public uint RayMask;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool AllowTest(CollidableReference collidable)
+    private bool Allowed(CollidableReference collidable)
         => (IgnoreTriggers == null || !IgnoreTriggers.IsTrigger(collidable))
+           && (Masks == null || Masks.InteractsWith(collidable, RayMask))
            && (collidable.Mobility == CollidableMobility.Static
                || !IgnoreHandle.HasValue
                || collidable.BodyHandle != IgnoreHandle.Value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool AllowTest(CollidableReference collidable, int childIndex)
-        => (IgnoreTriggers == null || !IgnoreTriggers.IsTrigger(collidable))
-           && (collidable.Mobility == CollidableMobility.Static
-               || !IgnoreHandle.HasValue
-               || collidable.BodyHandle != IgnoreHandle.Value);
+    public bool AllowTest(CollidableReference collidable) => Allowed(collidable);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool AllowTest(CollidableReference collidable, int childIndex) => Allowed(collidable);
 
     public void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal,
         CollidableReference collidable, int childIndex)

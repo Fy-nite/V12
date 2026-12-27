@@ -402,6 +402,14 @@ public sealed class VoxelColliderComponent : ComponentBase
         if (rotation == default)
             rotation = Quaternion.Identity;
 
+        // Chunk colliders belong to whichever world owns the planet element, and
+        // inherit that world's physics mask; a planet in an isolated world must
+        // not collide with geometry in another world at the same coordinates.
+        uint sessionMask = 0u;
+        var root = GameRoot.Instance;
+        if (root?.FindOwningWorld(element) is { } owningWorld)
+            sessionMask = root.FindWorldSession(owningWorld)?.PhysicsMask ?? 0u;
+
         var desc = new PhysicsBodyDesc(
             position,
             rotation,
@@ -412,6 +420,7 @@ public sealed class VoxelColliderComponent : ComponentBase
         {
             Mesh = chunk,
             CanSleep = false,
+            CollisionMask = sessionMask,
         };
 
         try

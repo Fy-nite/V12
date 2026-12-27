@@ -17,10 +17,10 @@ internal struct NarrowPhaseCallbacks : INarrowPhaseCallbacks
     public void Initialize(Simulation simulation) { }
 
     public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin)
-        => !_collisions.IsTrigger(a) && !_collisions.IsTrigger(b);
+        => !_collisions.IsTrigger(a) && !_collisions.IsTrigger(b) && _collisions.CanInteract(a, b);
 
     public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB)
-        => !_collisions.IsTrigger(pair.A) && !_collisions.IsTrigger(pair.B);
+        => !_collisions.IsTrigger(pair.A) && !_collisions.IsTrigger(pair.B) && _collisions.CanInteract(pair.A, pair.B);
 
     public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold,
         out PairMaterialProperties pairMaterial) where TManifold : unmanaged, IContactManifold<TManifold>

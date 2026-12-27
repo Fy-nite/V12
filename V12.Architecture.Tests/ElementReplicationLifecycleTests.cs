@@ -196,8 +196,12 @@ public sealed class ElementReplicationLifecycleTests
         Assert.True(clientProbe != null,
             "client child components: " + string.Join(", ", clientChild.Components.Select(c => c.GetType().FullName)));
         string clientSyncKey = clientProbe!.Value.Key;
-        Assert.True(SyncRegistry.Default.TryGet(clientSyncKey, out _),
-            "client sync value was not registered before delete");
+        // The session channel claims a value out of the process-wide registry,
+        // so the live registration lives on the client session's scoped registry.
+        Assert.Contains(clientSession.Sync.Registry.AllValues(),
+            v => v.Key.EndsWith("/" + clientSyncKey, StringComparison.Ordinal));
+        Assert.False(SyncRegistry.Default.TryGet(clientSyncKey, out _),
+            "a value claimed by the session channel must leave the legacy default registry");
         Assert.Equal(2, clientPhysics.BodyCount);
 
         Assert.True(hostWorld.DestroyElement(hostCrate));
@@ -212,6 +216,8 @@ public sealed class ElementReplicationLifecycleTests
         Assert.Equal(0, clientPhysics.StaticBodyCount);
         Assert.False(SyncRegistry.Default.TryGet(clientSyncKey, out _),
             "client sync value stayed registered after delete");
+        Assert.DoesNotContain(clientSession.Sync.Registry.AllValues(),
+            v => v.Key.EndsWith("/" + clientSyncKey, StringComparison.Ordinal));
         Assert.DoesNotContain(clientWorld.Root, e => e.Name == "Crate");
     }
 

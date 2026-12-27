@@ -5,6 +5,57 @@ All notable engine and tooling changes. The gameplay-facing rules live in
 
 ## [Unreleased]
 
+### World URIs, physics collision masks, and per-world sync opt-in
+
+- **World URIs and listing** (`V12-Engine/Core/Worlds/WorldUri.cs`,
+  `WorldInfo.cs`): `world://{id|name|@focused|@persistent}` addresses a world;
+  optional `/entity/{id-or-uid}` and the binding tail
+  `/component/{id}/property/{name}` are shared with `BindingContext.ParseUri`.
+  `v12world://` is accepted as an alias and canonicalised to `world://`.
+  `WorldManager.ListWorlds()` / `GameRoot.ListWorlds()` return a
+  `WorldInfo` snapshot (canonical + name URI, state, physics mask, sync flags,
+  element count); `TryResolveWorldUri` / `TryResolveUri` are pure reads that
+  return the element with its owning world and never reparent, move or track.
+  `World.WorldName` is now a validated property (empty/whitespace rejected)
+  raising `World.NameChanged`; sessions update their descriptor and
+  `WorldManager` raises `WorldRenamed`. `WorldOpened`, `WorldClosed`,
+  `FocusChanged` and `WorldSession.StateChanged` cover session lifecycle.
+- **Explicit cross-world moves only**: `World.AddElement` now refuses an element
+  owned by another world (as `AddChild` already did). `GameRoot.TransferElement`
+  is the sanctioned move: untracks it from the old world and adds it to the
+  target (optionally under a parent there), preserving component instances.
+  Session tracking (`TrackComponentForSessions`/`RemoveComponentForSessions`)
+  uses strict ownership instead of the focused-world fallback.
+- **Physics collision masks**: `PhysicsBodyDesc.CollisionMask` (0 = unrestricted)
+  filters contacts, trigger pairs, raycasts, ground probes and masked
+  `IPhysicsBackend.Raycast(..., mask, ...)` calls in the Bepu backend.
+  `IPhysicsBackend.SetCollisionMask` updates a live body in place (no rebuild).
+  Each `WorldSession` gets its own auto-assigned `PhysicsMask` bit, so bodies in
+  different worlds never collide unless masks overlap;
+  `PhysicsBodyComponent.CollisionMask` overrides the session mask per body.
+  `PhysicsLocomotionSystem` stamps masks (including voxel chunk colliders) and
+  releases the bodies of worlds that stop being processed (paused/hidden), so a
+  paused world stops colliding with running ones; they are recreated from the
+  element poses on resume. `BepuPhysicsBody.Wake` now resets sleep candidacy so
+  a teleported resting body is not immediately put back to sleep.
+- **Runtime player mask**: `SpawnPlayer3D` stamps the player body with the
+  focused world's mask once at spawn; focus changes never rewrite it.
+  `GameRoot.SetPlayerPhysicsMask` / `GetPlayerPhysicsMask` change it at runtime,
+  and `PlayerAnchorComponent` keeps its anchor body on the player's mask.
+- **Replication opt-in**: `WorldSession.SyncEnabled` (default true) excludes a
+  session from the legacy global tracker and session component tracking;
+  `LocalOnlyComponent`/`NonPersistentComponent` subtrees are now also skipped
+  for runtime `AddComponent`/`RemoveComponent`, for `SyncChannel` registration,
+  and for `SyncRegistry.Default` (a value claimed by a session channel leaves
+  the legacy default registry). `WorldSession.SuppressReplication` /
+  `ClearReplicationSuppression` hold back an element's pose, `[Sync]` polling
+  and scoped `SyncValue` flushes until cleared.
+- **Tests**: `WorldUriTests`, `WorldListingTests`, `CrossWorldIsolationTests`,
+  `PhysicsMaskTests`, `ReplicationOptInTests`, and the headless two-client
+  `DoorwayMilestoneTests` (avatar swaps to the room mask, falls through the
+  main floor to the room floor and stops replicating while the door frame keeps
+  syncing, then resumes on the way out).
+
 ### Avatar parts: per-part Blender sources for parallel contributor work
 
 - The monolithic authored avatar scene is split into one `.blend` per
