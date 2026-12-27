@@ -22,7 +22,7 @@ namespace NovaV2.Hosting;
 /// once instead of retried in the background. Nothing here reloads the
 /// process, so XR can be entered and left during gameplay.
 /// </summary>
-public sealed class NovaV2XRService : IDisposable
+public sealed class NovaV2XRService : IDisposable, IXRHandTrackingSource
 {
     private const float Deadzone = 0.15f;
 
@@ -43,6 +43,19 @@ public sealed class NovaV2XRService : IDisposable
     private XRController3D? _rightController;
     private XRNode3D? _leftHandTracker;
     private XRNode3D? _rightHandTracker;
+
+    // Driver skeletal input sampled once per rendered frame. Both buffers are
+    // kept in the XROrigin/tracking space (the same space as the XR hands and
+    // the V12 XRRig), so no world transform is baked into the joint data.
+    private readonly XRHandJointSample[] _leftHandJoints = new XRHandJointSample[XRHandTracking.JointCount];
+    private readonly XRHandJointSample[] _rightHandJoints = new XRHandJointSample[XRHandTracking.JointCount];
+    private bool _leftHandTracked;
+    private bool _rightHandTracked;
+    private XRHandTrackingSource _leftHandSource;
+    private XRHandTrackingSource _rightHandSource;
+    private int _loggedLeftHandSource = -1;
+    private int _loggedRightHandSource = -1;
+    private bool _handTrackingSupportLogged;
 
     private IWorldElement? _player;
     private IWorldElement? _lastLoggedPlayer;
@@ -330,6 +343,7 @@ public sealed class NovaV2XRService : IDisposable
         IsAvailable = false;
         RestoreDirectPose();
         _prevButtons.Clear();
+        ClearHandTracking();
 
         if (_camera is not null && GodotObject.IsInstanceValid(_camera))
             _camera.Current = false;
@@ -380,6 +394,7 @@ public sealed class NovaV2XRService : IDisposable
         WritePose(LeftSource, _leftHand);
         WritePose(RightSource, _rightHand);
         PollControllers();
+        PollHandTracking();
     }
 
     /// <summary>
@@ -597,6 +612,164 @@ public sealed class NovaV2XRService : IDisposable
         target.LocalTransform = new V12.Core.Interfaces.Renderer.TRS(
             new System.Numerics.Vector3(position.X, position.Y + lift, position.Z),
             new System.Numerics.Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W));
+    }
+
+    // ── Driver hand skeleton (SteamVR / OpenXR hand tracking) ───────────────
+
+    /// <summary>
+    /// Converts the OpenXR hand joints into the engine's neutral samples.
+    /// OpenXR exposes full joints for optical hand tracking and - when the
+    /// project enables the controller data source - inferred joints for
+    /// controllers such as the Index controllers through SteamVR. The
+    /// coordinates are XROrigin-local, matching the XR hand elements.
+    /// </summary>
+    private void PollHandTracking()
+    {
+        if (_interface is null || !IsAvailable || !_interface.IsInitialized())
+        {
+            ClearHandTracking();
+            return;
+        }
+
+        bool supported;
+        try
+        {
+            supported = _interface.IsHandTrackingSupported();
+        }
+        catch
+        {
+            supported = false;
+        }
+
+        if (!supported)
+        {
+            if (!_handTrackingSupportLogged)
+            {
+                _handTrackingSupportLogged = true;
+                GD.Print("[NovaV2.XR] Hand tracking not supported by the active OpenXR runtime; " +
+                         "avatars use their fallback finger base pose.");
+            }
+            ClearHandTracking();
+            return;
+        }
+
+        SampleHand(OpenXRInterface.Hand.Left, _leftHandJoints, ref _leftHandTracked, ref _leftHandSource);
+        SampleHand(OpenXRInterface.Hand.Right, _rightHandJoints, ref _rightHandTracked, ref _rightHandSource);
+        LogHandSource("left", _leftHandTracked, _leftHandSource, ref _loggedLeftHandSource);
+        LogHandSource("right", _rightHandTracked, _rightHandSource, ref _loggedRightHandSource);
+    }
+
+    private void SampleHand(
+        OpenXRInterface.Hand hand,
+        XRHandJointSample[] buffer,
+        ref bool tracked,
+        ref XRHandTrackingSource source)
+    {
+        if (_interface is null || buffer.Length < XRHandTracking.JointCount)
+        {
+            tracked = false;
+            source = XRHandTrackingSource.Unknown;
+            return;
+        }
+
+        try
+        {
+            source = _interface.GetHandTrackingSource(hand) switch
+            {
+                OpenXRInterface.HandTrackedSource.Unobstructed => XRHandTrackingSource.Unobstructed,
+                OpenXRInterface.HandTrackedSource.Controller => XRHandTrackingSource.Controller,
+                _ => XRHandTrackingSource.Unknown,
+            };
+        }
+        catch
+        {
+            source = XRHandTrackingSource.Unknown;
+        }
+
+        int valid = 0;
+        for (int i = 0; i < XRHandTracking.JointCount; i++)
+        {
+            var sample = new XRHandJointSample();
+            try
+            {
+                var joint = (OpenXRInterface.HandJoints)i;
+                var flags = _interface.GetHandJointFlags(hand, joint);
+                bool positionValid = (flags & OpenXRInterface.HandJointFlags.PositionValid) != 0;
+                bool orientationValid = (flags & OpenXRInterface.HandJointFlags.OrientationValid) != 0;
+                if (positionValid)
+                {
+                    var position = _interface.GetHandJointPosition(hand, joint);
+                    sample.Position = new System.Numerics.Vector3(position.X, position.Y, position.Z);
+                    sample.PositionValid = true;
+                    valid++;
+                }
+
+                if (orientationValid)
+                {
+                    var rotation = _interface.GetHandJointRotation(hand, joint);
+                    sample.Rotation = new System.Numerics.Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W);
+                    sample.OrientationValid = true;
+                }
+            }
+            catch
+            {
+                // A missing joint stays invalid; the avatar retargeter rejects
+                // an incomplete hand rather than rendering garbage fingers.
+            }
+
+            buffer[i] = sample;
+        }
+
+        tracked = valid >= 23;
+    }
+
+    private void LogHandSource(string side, bool tracked, XRHandTrackingSource source, ref int logged)
+    {
+        int code = tracked ? (int)source : 0;
+        if (code == logged)
+            return;
+        logged = code;
+        if (!tracked)
+        {
+            GD.Print($"[NovaV2.XR] {side} hand skeleton unavailable; using fallback finger pose.");
+            return;
+        }
+
+        string label = source switch
+        {
+            XRHandTrackingSource.Unobstructed => "optical/unobstructed",
+            XRHandTrackingSource.Controller => "controller-inferred (SteamVR/OpenXR)",
+            _ => "runtime",
+        };
+        GD.Print($"[NovaV2.XR] {side} hand skeleton active: {label}.");
+    }
+
+    private void ClearHandTracking()
+    {
+        _leftHandTracked = false;
+        _rightHandTracked = false;
+        _leftHandSource = XRHandTrackingSource.Unknown;
+        _rightHandSource = XRHandTrackingSource.Unknown;
+        _loggedLeftHandSource = -1;
+        _loggedRightHandSource = -1;
+    }
+
+    /// <inheritdoc />
+    public bool TryGetHandJoints(HandSide side, XRHandJointSample[] destination, out XRHandTrackingSource source)
+    {
+        if (destination is null || destination.Length < XRHandTracking.JointCount)
+        {
+            source = XRHandTrackingSource.Unknown;
+            return false;
+        }
+
+        bool tracked = side == HandSide.Left ? _leftHandTracked : _rightHandTracked;
+        source = side == HandSide.Left ? _leftHandSource : _rightHandSource;
+        if (!tracked)
+            return false;
+
+        Array.Copy(side == HandSide.Left ? _leftHandJoints : _rightHandJoints, destination, XRHandTracking.JointCount);
+        return true;
     }
 
     // ── Controller input ────────────────────────────────────────────────────

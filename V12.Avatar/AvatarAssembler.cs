@@ -211,6 +211,24 @@ namespace V12.Avatar
                     var modelRoot = ModelImporter.Import(host, uri, options);
                     if (modelRoot != null && string.IsNullOrEmpty(modelRoot.Name))
                         modelRoot.Name = part.Id;
+
+                    // A skinned hand brings its own 22-bone skeleton. The hand
+                    // manager is presentation rebuilt locally on every peer, so
+                    // it and its finger presenter must tick everywhere (the
+                    // default Simulator scope leaves locally created rigs frozen
+                    // on clients).
+                    if (modelRoot?.GetComponent<SkeletalManagerComponent>() is { } handManager
+                        && slot is AvatarSlot.HandLeft or AvatarSlot.HandRight)
+                    {
+                        handManager.SimulationScope = ComponentSimulationScope.Everywhere;
+                        if (modelRoot.GetComponent<AvatarHandPoseComponent>() is null)
+                        {
+                            modelRoot.AddComponent(new AvatarHandPoseComponent
+                            {
+                                Side = slot == AvatarSlot.HandLeft ? HandSide.Left : HandSide.Right,
+                            });
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {

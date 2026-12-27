@@ -112,6 +112,32 @@ namespace V12.Avatar.Components
         [Sync]
         public bool HandsTracked;
 
+        /// <summary>
+        /// Packed canonical finger directions for the left hand (see
+        /// <see cref="AvatarHandPose"/>). Written only by the simulating owner
+        /// from the XR hand skeleton; null means use
+        /// <see cref="LeftHandBasePose"/>. Replicated as 40 bytes with the rest
+        /// of the avatar state.
+        /// </summary>
+        [Sync]
+        public byte[]? LeftHandPose;
+
+        /// <summary>Packed canonical finger directions for the right hand.</summary>
+        [Sync]
+        public byte[]? RightHandPose;
+
+        /// <summary>
+        /// Custom fallback finger base pose for the left hand when no tracked
+        /// skeleton pose is present (Relaxed, Open, Fist, Point, Pinch or Grip).
+        /// Replicated so the owner can switch base pose for all peers.
+        /// </summary>
+        [Sync]
+        public AvatarHandBasePose LeftHandBasePose { get; set; } = AvatarHandBasePose.Relaxed;
+
+        /// <summary>Custom fallback finger base pose for the right hand.</summary>
+        [Sync]
+        public AvatarHandBasePose RightHandBasePose { get; set; } = AvatarHandBasePose.Relaxed;
+
         /// <summary>The live definition. Falls back to a default built from the
         /// library when none was authored, so an avatar element is never empty.</summary>
         public AvatarDefinition Definition

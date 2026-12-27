@@ -66,5 +66,7 @@ openxr/enabled=true
 openxr/foveation_level=2
 openxr/foveation_dynamic=true
 openxr/extensions/hand_tracking=true
+openxr/extensions/hand_tracking_unobstructed_data_source=true
+openxr/extensions/hand_tracking_controller_data_source=true
 shaders/enabled=true
 openxr/extensions/meta/color_space/starting_color_space=2
