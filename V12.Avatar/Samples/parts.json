@@ -53,6 +53,7 @@
       "anchorBone": "Hips",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "7f0e1d629e4763b0"
     },
     {
@@ -63,6 +64,7 @@
       "anchorBone": "Hips",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "f734d2d0b02787aa"
     },
     {
@@ -73,6 +75,7 @@
       "anchorBone": "Hips",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "b31f89823706d274"
     },
     {
@@ -106,6 +109,7 @@
       "anchorBone": "Head",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "fe7018c56db3f88c"
     },
     {
@@ -116,6 +120,7 @@
       "anchorBone": "LeftFoot",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "4a951c94184515d1"
     },
     {
@@ -126,6 +131,7 @@
       "anchorBone": "RightFoot",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "d700ed8f7edfb89f"
     },
     {
@@ -146,6 +152,7 @@
       "anchorBone": "Chest",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "6177b514866c814e"
     },
     {
@@ -156,6 +163,7 @@
       "anchorBone": "Chest",
       "anchorAtBoneTip": false,
       "scale": 1.0,
+      "rotationY": 180.0,
       "hash": "c70c6c1ed886aeff"
     }
   ]

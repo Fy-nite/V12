@@ -37,7 +37,8 @@ SCALE = 0.25
 PARTS = [
     # Heads
     {"id": "head_cat_01", "slot": "Head", "collection": "cat",
-     "anchor": "bottom_center", "folder": "head", "bone": "Head"},
+     "anchor": "bottom_center", "folder": "head", "bone": "Head",
+     "rotation": (0.0, 180.0, 0.0)},
 
     # Cheese block - a tail accessory in progress. Optional = it never appears
     # in a default avatar; attach it once the tail rig exists.
@@ -58,21 +59,28 @@ PARTS = [
 
     # Feet. One GLB per side; the objects are separate meshes.
     {"id": "shoe_block_01", "slot": "ShoeLeft", "objects": ["left foot"],
-     "anchor": "bottom_center", "folder": "shoes", "bone": "LeftFoot"},
+     "anchor": "bottom_center", "folder": "shoes", "bone": "LeftFoot",
+     "rotation": (0.0, 180.0, 0.0)},
     {"id": "shoe_block_01_r", "slot": "ShoeRight", "objects": ["right foot"],
-     "anchor": "bottom_center", "folder": "shoes", "bone": "RightFoot"},
+     "anchor": "bottom_center", "folder": "shoes", "bone": "RightFoot",
+     "rotation": (0.0, 180.0, 0.0)},
 
     # Clothing
     {"id": "top_shirt_01", "slot": "Top", "objects": ["shirt 1"],
-     "anchor": "bottom_center", "folder": "top", "bone": "Chest"},
+     "anchor": "bottom_center", "folder": "top", "bone": "Chest",
+     "rotation": (0.0, 180.0, 0.0)},
     {"id": "top_shirt_02", "slot": "Top", "objects": ["shirt 2"],
-     "anchor": "bottom_center", "folder": "top", "bone": "Chest"},
+     "anchor": "bottom_center", "folder": "top", "bone": "Chest",
+     "rotation": (0.0, 180.0, 0.0)},
     {"id": "bottom_pants_01", "slot": "Bottom", "objects": ["pants 1"],
-     "anchor": "top_center", "folder": "bottom", "bone": "Hips"},
+     "anchor": "top_center", "folder": "bottom", "bone": "Hips",
+     "rotation": (0.0, 180.0, 0.0)},
     {"id": "bottom_pants_02", "slot": "Bottom", "objects": ["pants 2"],
-     "anchor": "top_center", "folder": "bottom", "bone": "Hips"},
+     "anchor": "top_center", "folder": "bottom", "bone": "Hips",
+     "rotation": (0.0, 180.0, 0.0)},
     {"id": "bottom_skirt_01", "slot": "Bottom", "objects": ["skirt"],
-     "anchor": "top_center", "folder": "bottom", "bone": "Hips"},
+     "anchor": "top_center", "folder": "bottom", "bone": "Hips",
+     "rotation": (0.0, 180.0, 0.0)},
 ]
 
 BONES = [
