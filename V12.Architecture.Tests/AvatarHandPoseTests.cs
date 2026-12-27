@@ -10,6 +10,7 @@ using V12.Components.Renderables;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Input;
+using V12.Core.Interfaces.Renderer;
 using V12.Skeletal;
 using V12.Skeletal.Components;
 using Xunit;
@@ -145,7 +146,7 @@ public sealed class AvatarHandPoseTests
                     Assert.InRange(MathF.Abs(actual[row, column] - expected[row, column]), 0f, 1e-5f);
 
             Assert.True(AvatarPoseDriverComponent.TryComputeTrackedHandProxy(
-                side, partRotation, palmWorld, ownerRotation,
+                side, partRotation, palmWorld,
                 out Vector3 proxyPosition, out Quaternion proxyRotation));
 
             // FeedTrackedHands: target world rotation = Multiply(proxy, calibration).
@@ -156,7 +157,7 @@ public sealed class AvatarHandPoseTests
                 * Matrix4x4.CreateFromQuaternion(handBoneWorld)));
 
             // HandBoneTargetWorld: proxy offset around HandPalmLocal, then the
-            // terminal-bone tip offset is subtracted along owner-up.
+            // terminal-bone tip offset is subtracted along avatar-model up.
             Vector3 handOriginInTracker = -Vector3.Transform(handPalmLocal, partToTracker);
             Matrix4x4 proxyWorld = Matrix4x4.CreateFromQuaternion(proxyRotation)
                                    * Matrix4x4.CreateTranslation(proxyPosition);
@@ -164,11 +165,12 @@ public sealed class AvatarHandPoseTests
             Vector3 ownerUp = Vector3.Transform(Vector3.UnitY, ownerRotation);
             Vector3 handBoneHead = partOriginFromProxy - ownerUp * handTipOffset;
 
-            // AvatarPartAttachmentComponent places the hand part origin at the
-            // hand bone head plus HandTipOffset along the hand bone's local +Y,
-            // then the tracked palm point must land on palmWorld.
-            Vector3 partOrigin = handBoneHead
-                                 + Vector3.Transform(Vector3.UnitY, handBoneWorld) * handTipOffset;
+            // AvatarPartAttachmentComponent's terminal-bone tip is a
+            // model-frame translation (boneModel * T(0, 0.08, 0) adds along
+            // avatar-model up, not the bone's local Y), so the hand part origin
+            // returns to partOriginFromProxy; the tracked palm point must land
+            // on palmWorld.
+            Vector3 partOrigin = handBoneHead + ownerUp * handTipOffset;
             Vector3 actualPalmWorld = partOrigin
                                       + Vector3.Transform(AvatarPoseDriverComponent.TrackedPalmLocal, actualPartRotation);
 
@@ -197,7 +199,7 @@ public sealed class AvatarHandPoseTests
 
             Assert.True(XRHandTracking.TryGetPalmFrame(joints, side, out Vector3 palm, out Quaternion partRotation));
             Assert.True(AvatarPoseDriverComponent.TryComputeTrackedHandProxy(
-                side, partRotation, palm, Quaternion.Identity, out _, out Quaternion proxyRotation));
+                side, partRotation, palm, out _, out Quaternion proxyRotation));
 
             var driver = new AvatarPoseDriverComponent();
             Quaternion calibration = side == HandSide.Left
@@ -218,6 +220,69 @@ public sealed class AvatarHandPoseTests
                     $"{side} slot {i}: actual {actualWorldDirection}, expected {expectedWorldDirection}");
             }
         }
+    }
+
+    [Fact]
+    public void TrackedHandProxy_ThroughRealArmIkAndAttachment_PlacesPalmAtTrackedPoint()
+    {
+        var root = new Element("Root");
+        var avatar = new Element("Avatar");
+        root.AddChild(avatar);
+        var avatarComponent = new AvatarComponent { HandsTracked = true };
+        avatar.AddComponent(avatarComponent);
+
+        var container = new Element("AvatarParts");
+        avatar.AddChild(container);
+        var manager = new SkeletalManagerComponent();
+        container.AddComponent(manager);
+        manager.SetAsset(AvatarSkeleton.Create());
+        var driver = new AvatarPoseDriverComponent();
+        container.AddComponent(driver);
+        var armIk = new AvatarArmIkComponent();
+        container.AddComponent(armIk);
+        var leftProxy = new Element(AvatarAssembler.LeftHandProxyName);
+        var rightProxy = new Element(AvatarAssembler.RightHandProxyName);
+        avatar.AddChild(leftProxy);
+        avatar.AddChild(rightProxy);
+
+        var handHost = new Element("HandHost");
+        container.AddChild(handHost);
+        var attachment = new AvatarPartAttachmentComponent
+        {
+            Manager = manager,
+            Bone = "RightHand",
+            Fit = AvatarFit.Detached,
+            RotationDegrees = new Vector3(0f, 0f, -90f),
+            Scale = 1f,
+        };
+        handHost.AddComponent(attachment);
+
+        // Right hand held up, fingers vertical, palm facing forward (-Z).
+        // Model part frame: +X thumb/index side, +Y fingers, +Z palm normal.
+        var partRotation = Quaternion.Normalize(
+            Quaternion.CreateFromYawPitchRoll(MathF.PI, 0f, 0f)); // +Y up, +X -> -X, +Z -> -Z
+        var palmWorld = new Vector3(0.08f, 1.48f, 0.30f);
+        Assert.True(AvatarPoseDriverComponent.TryComputeTrackedHandProxy(
+            HandSide.Right, partRotation, palmWorld,
+            out Vector3 proxyPos, out Quaternion proxyRot));
+        rightProxy.LocalTransform = new TRS(proxyPos, proxyRot, Vector3.One);
+        leftProxy.LocalTransform = new TRS(new Vector3(-0.2f, 0.9f, 0.2f), Quaternion.Identity, Vector3.One);
+
+        armIk.Update(0f);
+        avatarComponent.HandsTracked = true;
+        driver.Update(0f);
+        manager.Update(1f / 60f);
+        attachment.Update(0f);
+
+        Matrix4x4 hostWorld = handHost.WorldTransform;
+        Vector3 actualPalm = Vector3.Transform(AvatarPoseDriverComponent.TrackedPalmLocal, hostWorld);
+        Quaternion actualRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(hostWorld));
+        Assert.True(MathF.Abs(Quaternion.Dot(actualRotation, partRotation)) > 0.9995f,
+            $"actual rotation {actualRotation}, expected {partRotation}, host pos {hostWorld.Translation}, palm {actualPalm}");
+        Assert.True(Vector3.Distance(actualPalm, palmWorld) < 0.002f,
+            $"actual palm {actualPalm}, expected {palmWorld}, delta {Vector3.Distance(actualPalm, palmWorld):F3}, rot {actualRotation}, " +
+            $"proxy {proxyPos}/{proxyRot}, target {armIk.RightTarget}, over {armIk.RightOverreach}, " +
+            $"bone {manager.GetBoneModelMatrix(manager.IndexOfBone("RightHand")).Translation}, hostPos {hostWorld.Translation}");
     }
 
     [Fact]

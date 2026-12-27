@@ -286,13 +286,13 @@ namespace V12.Avatar.Components
         /// those known offsets here lets tracked hands reuse the exact same
         /// replicated proxy transform and arm IK path as controllers, while
         /// landing the hand part at the true palm orientation and position
-        /// (including the terminal-bone tip offset).
+        /// (the model-up terminal-bone tip offset cancels between the hand
+        /// bone target and the part attachment).
         /// </summary>
         public static bool TryComputeTrackedHandProxy(
             HandSide side,
             Quaternion partWorldRotation,
             Vector3 palmWorldPosition,
-            Quaternion ownerWorldRotation,
             out Vector3 proxyWorldPosition,
             out Quaternion proxyWorldRotation)
         {
@@ -303,28 +303,20 @@ namespace V12.Avatar.Components
 
             Matrix4x4 partWorld = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(partWorldRotation));
             Matrix4x4 partToTracker = PartToTrackerMatrix(side);
-            Matrix4x4 handPartLocal = Matrix4x4.CreateFromQuaternion(HandPartLocalRotation(side));
-            if (!Matrix4x4.Invert(partToTracker, out Matrix4x4 trackerToPart)
-                || !Matrix4x4.Invert(handPartLocal, out Matrix4x4 partToHandBone))
+            if (!Matrix4x4.Invert(partToTracker, out Matrix4x4 trackerToPart))
                 return false;
 
             // Legacy target hand world rotation W = C * P; part orientation is
             // R_local * W = (R_local * C) * P, so P = (R_local * C)^-1 * D.
             Matrix4x4 proxyRotation = trackerToPart * partWorld;
-            Matrix4x4 handBoneWorldRotation = partToHandBone * partWorld;
             proxyWorldRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(proxyRotation));
-            Quaternion handBoneWorld = Quaternion.Normalize(
-                Quaternion.CreateFromRotationMatrix(handBoneWorldRotation));
 
             // The proxy offset places part-local HandPalmLocal at the proxy
-            // origin; shift so the tracked palm point lands at palmWorldPosition
-            // and cancel the legacy terminal-tip offset (part origin sits
-            // HandTipOffset along the hand bone's +Y from the hand bone head,
-            // while the legacy hand-bone target subtracts owner-up * the same).
-            Vector3 ownerUp = Vector3.Transform(Vector3.UnitY, Quaternion.Normalize(ownerWorldRotation));
-            Vector3 boneUp = Vector3.Transform(Vector3.UnitY, handBoneWorld);
+            // position (the hand-bone target subtracts and the attachment adds
+            // the same avatar-model-up HandTipOffset, so it cancels here). Shift
+            // the proxy so the tracked palm point lands at palmWorldPosition.
             Vector3 palmShift = Vector3.Transform(HandPalmLocal - TrackedPalmLocal, partWorld);
-            proxyWorldPosition = palmWorldPosition + palmShift + (ownerUp - boneUp) * HandTipOffset;
+            proxyWorldPosition = palmWorldPosition + palmShift;
             return true;
         }
 

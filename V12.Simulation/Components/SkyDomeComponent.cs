@@ -273,7 +273,7 @@ namespace V12.Simulation.Components
                 using var reader = new StreamReader(stream);
                 string source = reader.ReadToEnd();
                 const string manifest =
-                    "{\"name\":\"v12/sky\",\"glsl\":\"sky.glsl\",\"framing\":{\"blend\":\"Opaque\",\"cull\":\"None\",\"depthTest\":true,\"depthWrite\":false,\"lit\":false}}";
+                    "{\"name\":\"v12/sky\",\"glsl\":\"sky.glsl\",\"framing\":{\"blend\":\"Opaque\",\"cull\":\"None\",\"depthTest\":true,\"depthWrite\":true,\"lit\":false}}";
                 ShaderAssetRegistry.Instance.RegisterJson(DefaultShaderUri, manifest, source);
             }
             catch (Exception ex)
