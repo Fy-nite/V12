@@ -31,7 +31,7 @@
       "anchorBone": "LeftHand",
       "anchorAtBoneTip": true,
       "scale": 1.0,
-      "hash": "9246e1335a86daaa",
+      "hash": "4eb440909ea8d611",
       "rotationZ": 90.0
     },
     {
@@ -42,7 +42,7 @@
       "anchorBone": "RightHand",
       "anchorAtBoneTip": true,
       "scale": 1.0,
-      "hash": "573e520e67896f2b",
+      "hash": "ec511f4abdf0c6e4",
       "rotationZ": -90.0
     },
     {

@@ -116,12 +116,10 @@ public static class AvatarHandPose
             return false;
         Vector3 palmAxis = cross / crossLength * PalmSign(side);
 
-        // Thumb: the rig has a carpal base bone (wrist -> thumb metacarpal
-        // base, the OpenXR ThumbMetacarpal joint) followed by the three
-        // OpenXR thumb segments: CMC -> MCP, MCP -> IP, IP -> tip.
+        // Thumb: the rig's four thumb bones run CMC -> MCP -> IP -> tip.
+        // OpenXR supplies three segments (metacarpal, proximal, distal), so
+        // the distal direction is shared by its last two bones.
         if (!TrySegment(joints, sideAxis, upAxis, palmAxis,
-                XRHandJoint.Wrist, XRHandJoint.ThumbMetacarpal, out Vector3 tBase)
-            || !TrySegment(joints, sideAxis, upAxis, palmAxis,
                 XRHandJoint.ThumbMetacarpal, XRHandJoint.ThumbProximal, out Vector3 t0)
             || !TrySegment(joints, sideAxis, upAxis, palmAxis,
                 XRHandJoint.ThumbProximal, XRHandJoint.ThumbDistal, out Vector3 t1)
@@ -130,29 +128,32 @@ public static class AvatarHandPose
             return false;
 
         Span<Vector3> directions = stackalloc Vector3[DirectionCount];
-        directions[0] = tBase;
-        directions[1] = t0;
-        directions[2] = t1;
+        directions[0] = t0;
+        directions[1] = t1;
+        directions[2] = t2;
         directions[3] = t2;
 
         for (int finger = Index; finger <= Little; finger++)
         {
             int baseJoint = 6 + (finger - Index) * 5;
+            // The rig splits each finger from the knuckle to the tip into
+            // four bones; OpenXR gives three phalanx segments (proximal,
+            // intermediate, distal), so the distal direction is shared by
+            // the terminal two bones. The OpenXR metacarpal joint is the
+            // carpal base of that chain and does not drive a separate rig bone.
             if (!TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 0), (XRHandJoint)(baseJoint + 1), out Vector3 s0)
+                    (XRHandJoint)(baseJoint + 1), (XRHandJoint)(baseJoint + 2), out Vector3 s0)
                 || !TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 1), (XRHandJoint)(baseJoint + 2), out Vector3 s1)
+                    (XRHandJoint)(baseJoint + 2), (XRHandJoint)(baseJoint + 3), out Vector3 s1)
                 || !TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 2), (XRHandJoint)(baseJoint + 3), out Vector3 s2)
-                || !TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 3), (XRHandJoint)(baseJoint + 4), out Vector3 s3))
+                    (XRHandJoint)(baseJoint + 3), (XRHandJoint)(baseJoint + 4), out Vector3 s2))
                 return false;
 
             int offset = finger * SegmentsPerFinger;
             directions[offset + 0] = s0;
             directions[offset + 1] = s1;
             directions[offset + 2] = s2;
-            directions[offset + 3] = s3;
+            directions[offset + 3] = s2;
         }
 
         Pack(directions, destination);
