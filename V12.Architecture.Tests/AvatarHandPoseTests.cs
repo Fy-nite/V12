@@ -401,8 +401,8 @@ public sealed class AvatarHandPoseTests
             }
         }
 
-        // Index proximal (slot 4 + 1) curls toward +Z palm as the pose closes.
-        int indexProximal = AvatarHandPose.Index * AvatarHandPose.SegmentsPerFinger + 1;
+        // The first knuckle-to-PIP bone curls toward +Z palm as the pose closes.
+        int indexProximal = AvatarHandPose.Index * AvatarHandPose.SegmentsPerFinger;
         Assert.True(relaxed[indexProximal].Z > open[indexProximal].Z + 0.05f);
         Assert.True(fist[indexProximal].Z > 0.8f, $"fist index z={fist[indexProximal].Z}");
         Assert.True(grip[indexProximal].Z > 0.8f, $"grip index z={grip[indexProximal].Z}");
@@ -411,7 +411,7 @@ public sealed class AvatarHandPoseTests
 
         // Point keeps the index extended and curls the other three fingers.
         Assert.True(Vector3.Dot(point[indexProximal], open[indexProximal]) > 0.9999f);
-        int middleProximal = AvatarHandPose.Middle * AvatarHandPose.SegmentsPerFinger + 1;
+        int middleProximal = AvatarHandPose.Middle * AvatarHandPose.SegmentsPerFinger;
         Assert.True(point[middleProximal].Z > 0.8f);
 
         // Thumb curls/opposes toward the palm in Fist and Grip.

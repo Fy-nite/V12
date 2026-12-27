@@ -234,11 +234,15 @@ public static class AvatarHandPose
             float pip = DegToRad(pipDeg);
             float dip = DegToRad(dipDeg);
             int offset = finger * SegmentsPerFinger;
-            directions[offset + 0] = Normalize(restCanonical[offset + 0]);
+            // The rig has four knuckle-to-tip bones per finger: the first
+            // bends at the MCP (mcp), the next at the PIP (mcp + pip) and
+            // the terminal two carry the DIP curl.
+            directions[offset + 0] = Normalize(Vector3.Transform(
+                restCanonical[offset + 0], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp)));
             directions[offset + 1] = Normalize(Vector3.Transform(
-                restCanonical[offset + 1], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp)));
+                restCanonical[offset + 1], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip)));
             directions[offset + 2] = Normalize(Vector3.Transform(
-                restCanonical[offset + 2], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip)));
+                restCanonical[offset + 2], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip + dip)));
             directions[offset + 3] = Normalize(Vector3.Transform(
                 restCanonical[offset + 3], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip + dip)));
         }
