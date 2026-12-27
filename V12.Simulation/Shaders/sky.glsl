@@ -170,51 +170,67 @@ vec3 starLayer(vec3 dir, float grid, float density, float size, float seed, floa
     return starTint * (exists * core * brightness * twinkle);
 }
 
-// Three magnitudes of stars. The denser, fainter layers give the sky depth.
+// 4 sets of stars cus it looks cool.
 vec3 starField(vec3 dir, float time)
 {
     vec3 stars = vec3(0.0);
     stars += starLayer(dir, 46.0, 0.10, 0.11, 1.7, time) * 1.25;
     stars += starLayer(dir, 78.0, 0.09, 0.09, 5.3, time) * 0.75;
     stars += starLayer(dir, 130.0, 0.08, 0.08, 9.1, time) * 0.45;
+    stars += starLayer(dir, 130.0, 0.08, 0.08, 9.1, time) * 0.25;
     return stars;
 }
 
-// The Milky Way: a dusty band around a fixed great circle in the star frame.
-// Rotated gradient-noise octaves drive the clouds, dust lanes and colour drift:
-// warm amber core, cream/blue wings, rose dust and teal outer haze.
+// The Milky Way: a vivid, multi-colour band around a fixed great circle in
+// the star frame. Rotated gradient-noise octaves drive the clouds, dust lanes
+// and colour drift: a gold/amber galactic core, hot magenta and rose nebulae,
+// violet and indigo wings, and cyan/teal outer haze.
 vec3 galaxyColour(vec3 starDir, float time)
 {
     vec3 galacticPole = normalize(vec3(0.46, 0.62, -0.63));
     float latitude = dot(starDir, galacticPole);
-    float wide = exp(-latitude * latitude * 7.0);
-    float core = exp(-latitude * latitude * 30.0);
+    float wide = exp(-latitude * latitude * 6.5);
+    float core = exp(-latitude * latitude * 28.0);
+    float halo = exp(-latitude * latitude * 2.2);
+
     float detail = fbm3(starDir * 3.2 + vec3(1.3, 0.7, 2.1));
     float lanes = fbm3(starDir * 6.4 + vec3(0.31 * time * 0.05, 2.2, 0.7));
     float drift = fbm3(starDir * 1.9 + vec3(5.2, 3.8, 1.1));
     float hue = fbm3(starDir * 2.4 + vec3(9.3, 2.4, 5.7));
+    float mosaic = fbm3(starDir * 4.1 + vec3(3.7, 8.9, 2.6));
     float dust = smoothstep(0.30, 0.70, detail);
-    float fine = smoothstep(0.48, 0.82, lanes);
-    float rift = smoothstep(0.54, 0.76, lanes) * smoothstep(0.22, 0.02, abs(latitude));
+    float fine = smoothstep(0.46, 0.80, lanes);
+    float rift = smoothstep(0.52, 0.76, lanes) * smoothstep(0.22, 0.02, abs(latitude));
 
-    vec3 warmCore = vec3(1.00, 0.52, 0.20);
-    vec3 cream = vec3(0.95, 0.80, 0.55);
-    vec3 rose = vec3(0.86, 0.18, 0.40);
-    vec3 teal = vec3(0.04, 0.50, 0.55);
-    vec3 deepBlue = vec3(0.08, 0.20, 0.58);
+    vec3 indigo = vec3(0.12, 0.18, 0.75);
+    vec3 violet = vec3(0.30, 0.12, 0.72);
+    vec3 magenta = vec3(0.95, 0.14, 0.58);
+    vec3 rose = vec3(1.00, 0.34, 0.42);
+    vec3 amber = vec3(1.00, 0.58, 0.16);
+    vec3 gold = vec3(1.00, 0.86, 0.46);
+    vec3 cyan = vec3(0.10, 0.72, 0.95);
+    vec3 teal = vec3(0.05, 0.62, 0.58);
 
-    vec3 base = mix(deepBlue, cream, smoothstep(0.20, 0.85, drift));
-    base = mix(base, rose, smoothstep(0.45, 0.85, hue) * 0.65);
-    base = mix(base, teal, wide * (1.0 - core) * smoothstep(0.50, 0.90, 1.0 - hue) * 0.55);
-    base = mix(base, warmCore, core * (0.45 + 0.55 * detail));
-    base = mix(base, rose * 1.1, fine * (1.0 - core) * 0.35);
+    vec3 base = mix(indigo, violet, smoothstep(0.15, 0.75, drift));
+    base = mix(base, magenta, smoothstep(0.42, 0.86, hue) * 0.85);
+    base = mix(base, rose, smoothstep(0.55, 0.92, mosaic) * 0.55);
+    base = mix(base, teal, halo * (1.0 - core) * smoothstep(0.45, 0.88, 1.0 - hue) * 0.70);
+    base = mix(base, cyan, wide * (1.0 - core) * smoothstep(0.50, 0.92, mosaic) * 0.75);
+    base = mix(base, amber, core * (0.55 + 0.45 * detail));
+    base = mix(base, gold, core * (0.30 + 0.70 * fine));
+    base = mix(base, magenta, fine * (1.0 - core) * 0.55);
 
     float knots = smoothstep(0.42, 0.80, detail * 0.65 + fine * 0.5);
-    float density = wide * (0.20 + 0.55 * dust)
-                    + core * (0.28 + 0.38 * detail)
-                    + knots * wide * 0.18
-                    - rift * 0.60 * wide;
-    return base * clamp(density, 0.0, 0.85) * 1.05;
+    float density = wide * (0.26 + 0.62 * dust)
+                    + core * (0.32 + 0.42 * detail)
+                    + knots * wide * 0.24
+                    - rift * 0.55 * wide;
+    vec3 col = base * clamp(density, 0.0, 0.85) * 1.28;
+
+    // Lift saturation a touch while keeping the core luminous.
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(luma), col, 1.18);
+    return clamp(col, 0.0, 1.0);
 }
 
 void vertex()

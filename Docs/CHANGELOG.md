@@ -56,6 +56,13 @@ All notable engine and tooling changes. The gameplay-facing rules live in
   main floor to the room floor and stops replicating while the door frame keeps
   syncing, then resumes on the way out).
 
+### Sky shader: vivid, multi-colour Milky Way band
+
+- `V12.Simulation/Shaders/sky.glsl`'s `galaxyColour` now layers an indigo/violet
+  base, hot magenta and rose nebulae, cyan/teal outer haze, and a gold/amber
+  core driven by an extra rotated fbm field, with higher density and a small
+  saturation lift. The existing four magnitude layers of stars are unchanged.
+
 ### Avatar parts: per-part Blender sources for parallel contributor work
 
 - The monolithic authored avatar scene is split into one `.blend` per
