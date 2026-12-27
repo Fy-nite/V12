@@ -77,6 +77,150 @@ public sealed class AvatarHandPoseTests
     }
 
     [Fact]
+    public void TryGetPalmFrame_UsesTrackedPalmPositionAndTracksHandOrientation()
+    {
+        Vector3[] intended = SampleDirections();
+        Quaternion orientation = Quaternion.Normalize(
+            Quaternion.CreateFromYawPitchRoll(-0.7f, 0.5f, 1.3f));
+        var offset = new Vector3(-0.4f, 1.3f, 2.2f);
+
+        foreach (HandSide side in new[] { HandSide.Left, HandSide.Right })
+        {
+            XRHandJointSample[] joints =
+                BuildSyntheticJoints(side, intended, orientation, offset);
+            Assert.True(XRHandTracking.TryGetPalmFrame(joints, side, out Vector3 palm, out Quaternion partRotation));
+
+            // BuildSyntheticJoints builds the canonical hand geometry (mirrored
+            // across X for the left hand) then rotates it by orientation, so
+            // the resulting part frame aligns with orientation on both sides.
+            Vector3 expectedPalm = Vector3.Transform(new Vector3(0f, 0.02f, 0.005f), orientation) + offset;
+            Assert.True(Vector3.Distance(palm, expectedPalm) < 1e-4f,
+                $"{side}: palm {palm} expected {expectedPalm}");
+            Assert.True(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(partRotation), orientation)) > 0.9999f,
+                $"{side}: rotation {partRotation} expected {orientation}");
+
+            Vector3 fingers = Vector3.Transform(Vector3.UnitY, partRotation);
+            Assert.True(Vector3.Dot(fingers, Vector3.Transform(Vector3.UnitY, orientation)) > 0.9999f);
+        }
+
+        XRHandJointSample[] incomplete = BuildSyntheticJoints(HandSide.Right, intended);
+        incomplete[(int)XRHandJoint.LittleProximal].PositionValid = false;
+        Assert.False(XRHandTracking.TryGetPalmFrame(incomplete, HandSide.Right, out _, out _));
+    }
+
+    [Fact]
+    public void TrackedHandProxy_RoundTripsThroughTheLegacyPoseDriverToTheDesiredPartPose()
+    {
+        const float handTipOffset = 0.08f;
+        var handPalmLocal = new Vector3(0f, 0.0752f, 0.0344f);
+        var ownerRotation = Quaternion.Normalize(
+            Quaternion.CreateFromYawPitchRoll(0.8f, 0f, 0f));
+        var partRotation = Quaternion.Normalize(
+            Quaternion.CreateFromYawPitchRoll(0.35f, -0.45f, 0.9f));
+        var palmWorld = new Vector3(1.2f, 1.45f, -0.6f);
+
+        foreach (HandSide side in new[] { HandSide.Left, HandSide.Right })
+        {
+            var legacyDriver = new AvatarPoseDriverComponent();
+            Quaternion calibration = side == HandSide.Left
+                ? legacyDriver.LeftHandTrackerRotation
+                : legacyDriver.RightHandTrackerRotation;
+            Quaternion partLocalRotation = AvatarPoseDriverComponent.HandPartLocalRotation(side);
+
+            // The shared part->tracker mapping must stay exactly the legacy
+            // hand proxy calibration (used for placement offsets).
+            Matrix4x4 partToTracker = Matrix4x4.CreateFromQuaternion(partLocalRotation)
+                                      * Matrix4x4.CreateFromQuaternion(calibration);
+            float[,] expected = side == HandSide.Left
+                ? new float[,] { { 0f, -1f, 0f }, { 0f, 0f, -1f }, { 1f, 0f, 0f } }
+                : new float[,] { { 0f, 0f, 1f }, { 0f, 1f, 0f }, { -1f, 0f, 0f } };
+            float[,] actual =
+            {
+                { partToTracker.M11, partToTracker.M12, partToTracker.M13 },
+                { partToTracker.M21, partToTracker.M22, partToTracker.M23 },
+                { partToTracker.M31, partToTracker.M32, partToTracker.M33 },
+            };
+            for (int row = 0; row < 3; row++)
+                for (int column = 0; column < 3; column++)
+                    Assert.InRange(MathF.Abs(actual[row, column] - expected[row, column]), 0f, 1e-5f);
+
+            Assert.True(AvatarPoseDriverComponent.TryComputeTrackedHandProxy(
+                side, partRotation, palmWorld, ownerRotation,
+                out Vector3 proxyPosition, out Quaternion proxyRotation));
+
+            // FeedTrackedHands: target world rotation = Multiply(proxy, calibration).
+            Quaternion handBoneWorld = Quaternion.Normalize(
+                Quaternion.Multiply(proxyRotation, calibration));
+            Quaternion actualPartRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(
+                Matrix4x4.CreateFromQuaternion(partLocalRotation)
+                * Matrix4x4.CreateFromQuaternion(handBoneWorld)));
+
+            // HandBoneTargetWorld: proxy offset around HandPalmLocal, then the
+            // terminal-bone tip offset is subtracted along owner-up.
+            Vector3 handOriginInTracker = -Vector3.Transform(handPalmLocal, partToTracker);
+            Matrix4x4 proxyWorld = Matrix4x4.CreateFromQuaternion(proxyRotation)
+                                   * Matrix4x4.CreateTranslation(proxyPosition);
+            Vector3 partOriginFromProxy = Vector3.Transform(handOriginInTracker, proxyWorld);
+            Vector3 ownerUp = Vector3.Transform(Vector3.UnitY, ownerRotation);
+            Vector3 handBoneHead = partOriginFromProxy - ownerUp * handTipOffset;
+
+            // AvatarPartAttachmentComponent places the hand part origin at the
+            // hand bone head plus HandTipOffset along the hand bone's local +Y,
+            // then the tracked palm point must land on palmWorld.
+            Vector3 partOrigin = handBoneHead
+                                 + Vector3.Transform(Vector3.UnitY, handBoneWorld) * handTipOffset;
+            Vector3 actualPalmWorld = partOrigin
+                                      + Vector3.Transform(AvatarPoseDriverComponent.TrackedPalmLocal, actualPartRotation);
+
+            Assert.True(MathF.Abs(Quaternion.Dot(actualPartRotation, partRotation)) > 0.9999f,
+                $"{side}: part rotation {actualPartRotation} expected {partRotation}");
+            Assert.True(Vector3.Distance(actualPalmWorld, palmWorld) < 1e-4f,
+                $"{side}: palm world {actualPalmWorld} expected {palmWorld}");
+        }
+    }
+
+    [Fact]
+    public void TrackedPalmAndProxy_MapFingerDirectionsToPhysicalWorldDirectionsOnBothHands()
+    {
+        Vector3[] intended = SampleDirections();
+        Quaternion orientation = Quaternion.Normalize(
+            Quaternion.CreateFromYawPitchRoll(0.45f, -0.35f, 0.7f));
+        var offset = new Vector3(0.3f, 1.2f, -0.5f);
+
+        foreach (HandSide side in new[] { HandSide.Left, HandSide.Right })
+        {
+            XRHandJointSample[] joints = BuildSyntheticJoints(side, intended, orientation, offset);
+            var packed = new byte[AvatarHandPose.PackedLength];
+            Assert.True(AvatarHandPose.TryCapture(joints, side, packed));
+            var decoded = new Vector3[AvatarHandPose.DirectionCount];
+            AvatarHandPose.Decode(packed, decoded);
+
+            Assert.True(XRHandTracking.TryGetPalmFrame(joints, side, out Vector3 palm, out Quaternion partRotation));
+            Assert.True(AvatarPoseDriverComponent.TryComputeTrackedHandProxy(
+                side, partRotation, palm, Quaternion.Identity, out _, out Quaternion proxyRotation));
+
+            var driver = new AvatarPoseDriverComponent();
+            Quaternion calibration = side == HandSide.Left
+                ? driver.LeftHandTrackerRotation
+                : driver.RightHandTrackerRotation;
+            Quaternion handBoneWorld = Quaternion.Normalize(Quaternion.Multiply(proxyRotation, calibration));
+            Quaternion actualPartRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(
+                Matrix4x4.CreateFromQuaternion(AvatarPoseDriverComponent.HandPartLocalRotation(side))
+                * Matrix4x4.CreateFromQuaternion(handBoneWorld)));
+
+            for (int i = 0; i < AvatarHandPose.DirectionCount; i++)
+            {
+                Vector3 actualWorldDirection = Vector3.Transform(
+                    AvatarHandPose.ModelFromCanonical(decoded[i], side), actualPartRotation);
+                Vector3 expectedWorldDirection = Vector3.Transform(
+                    AvatarHandPose.ModelFromCanonical(intended[i], side), orientation);
+                Assert.True(Vector3.Dot(actualWorldDirection, expectedWorldDirection) > 0.9995f,
+                    $"{side} slot {i}: actual {actualWorldDirection}, expected {expectedWorldDirection}");
+            }
+        }
+    }
+
+    [Fact]
     public void ImportedHands_AreSkinnedCanonical22BoneRigsInThePartFrame()
     {
         SkeletonAsset right = LoadHand(RightHandPath);
@@ -568,6 +712,12 @@ public sealed class AvatarHandPoseTests
             XRHandJointSample[] samples = side == HandSide.Left ? Left : Right;
             Array.Copy(samples, destination, XRHandTracking.JointCount);
             return true;
+        }
+
+        public bool TryGetHandPose(HandSide side, out XRHandTrackingPose pose)
+        {
+            pose = default;
+            return false;
         }
     }
 }

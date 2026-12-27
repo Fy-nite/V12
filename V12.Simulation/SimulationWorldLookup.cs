@@ -28,6 +28,15 @@ namespace V12.Simulation
                 if (FindCameraIn(root) is { } camera) return camera;
             }
 
+            // In XR the Godot XRCamera3D owns the view and no V12 snapshot camera
+            // is current, so camera-following presentation (sky dome) follows the
+            // tracked XR head element instead of freezing at its last position.
+            foreach (var root in world.Root)
+            {
+                if (root == null) continue;
+                if (FindXrHeadIn(root) is { } head) return head;
+            }
+
             return null;
         }
 
@@ -40,6 +49,20 @@ namespace V12.Simulation
             {
                 if (child == null) continue;
                 if (FindCameraIn(child) is { } found) return found;
+            }
+
+            return null;
+        }
+
+        private static IWorldElement? FindXrHeadIn(IWorldElement element)
+        {
+            if (element.GetComponent<V12.Components.XRHeadComponent>() != null)
+                return element;
+
+            foreach (var child in element.Children)
+            {
+                if (child == null) continue;
+                if (FindXrHeadIn(child) is { } found) return found;
             }
 
             return null;

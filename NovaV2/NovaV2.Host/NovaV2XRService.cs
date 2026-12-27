@@ -53,6 +53,12 @@ public sealed class NovaV2XRService : IDisposable, IXRHandTrackingSource
     private bool _rightHandTracked;
     private XRHandTrackingSource _leftHandSource;
     private XRHandTrackingSource _rightHandSource;
+    private bool _leftHandPoseValid;
+    private bool _rightHandPoseValid;
+    private System.Numerics.Vector3 _leftPalmPosition;
+    private System.Numerics.Vector3 _rightPalmPosition;
+    private System.Numerics.Quaternion _leftPartRotation = System.Numerics.Quaternion.Identity;
+    private System.Numerics.Quaternion _rightPartRotation = System.Numerics.Quaternion.Identity;
     private int _loggedLeftHandSource = -1;
     private int _loggedRightHandSource = -1;
     private bool _handTrackingSupportLogged;
@@ -172,7 +178,10 @@ public sealed class NovaV2XRService : IDisposable, IXRHandTrackingSource
         _origin = new XROrigin3D { Name = "NovaV2XROrigin" };
         _parent.AddChild(_origin);
 
-        _camera = new XRCamera3D { Name = "NovaV2XRHead" };
+        // XRCamera3D defaults to a 4 km far clip, which hides the planetary
+        // sky dome (80 km in Main.worldml) and distant worlds in XR mode only.
+        // Match the scene camera's projection range (Main.worldml DesktopCamera).
+        _camera = new XRCamera3D { Name = "NovaV2XRHead", Near = 0.1f, Far = 500000f };
         _origin.AddChild(_camera);
 
         _leftController = new XRController3D { Name = "NovaV2XRLeft", Tracker = "left_hand" };
@@ -655,8 +664,31 @@ public sealed class NovaV2XRService : IDisposable, IXRHandTrackingSource
 
         SampleHand(OpenXRInterface.Hand.Left, _leftHandJoints, ref _leftHandTracked, ref _leftHandSource);
         SampleHand(OpenXRInterface.Hand.Right, _rightHandJoints, ref _rightHandTracked, ref _rightHandSource);
+        UpdateHandPose(HandSide.Left, _leftHandJoints, _leftHandTracked,
+            ref _leftHandPoseValid, ref _leftPalmPosition, ref _leftPartRotation);
+        UpdateHandPose(HandSide.Right, _rightHandJoints, _rightHandTracked,
+            ref _rightHandPoseValid, ref _rightPalmPosition, ref _rightPartRotation);
         LogHandSource("left", _leftHandTracked, _leftHandSource, ref _loggedLeftHandSource);
         LogHandSource("right", _rightHandTracked, _rightHandSource, ref _loggedRightHandSource);
+    }
+
+    private void UpdateHandPose(
+        HandSide side,
+        XRHandJointSample[] joints,
+        bool tracked,
+        ref bool poseValid,
+        ref System.Numerics.Vector3 palmPosition,
+        ref System.Numerics.Quaternion partRotation)
+    {
+        poseValid = false;
+        if (!tracked || !XRHandTracking.TryGetPalmFrame(joints, side, out var palm, out var rotation))
+            return;
+
+        // Match WritePose: tracked V12 hand elements live in the unlifted XR
+        // rig frame and carry the runtime floor lift on their local Y.
+        palmPosition = new System.Numerics.Vector3(palm.X, palm.Y + _floorLift, palm.Z);
+        partRotation = rotation;
+        poseValid = true;
     }
 
     private void SampleHand(
@@ -750,6 +782,12 @@ public sealed class NovaV2XRService : IDisposable, IXRHandTrackingSource
         _rightHandTracked = false;
         _leftHandSource = XRHandTrackingSource.Unknown;
         _rightHandSource = XRHandTrackingSource.Unknown;
+        _leftHandPoseValid = false;
+        _rightHandPoseValid = false;
+        _leftPalmPosition = default;
+        _rightPalmPosition = default;
+        _leftPartRotation = System.Numerics.Quaternion.Identity;
+        _rightPartRotation = System.Numerics.Quaternion.Identity;
         _loggedLeftHandSource = -1;
         _loggedRightHandSource = -1;
     }
@@ -769,6 +807,22 @@ public sealed class NovaV2XRService : IDisposable, IXRHandTrackingSource
             return false;
 
         Array.Copy(side == HandSide.Left ? _leftHandJoints : _rightHandJoints, destination, XRHandTracking.JointCount);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public bool TryGetHandPose(HandSide side, out XRHandTrackingPose pose)
+    {
+        bool valid = side == HandSide.Left ? _leftHandPoseValid : _rightHandPoseValid;
+        if (!valid)
+        {
+            pose = default;
+            return false;
+        }
+
+        pose = side == HandSide.Left
+            ? new XRHandTrackingPose(_leftPalmPosition, _leftPartRotation)
+            : new XRHandTrackingPose(_rightPalmPosition, _rightPartRotation);
         return true;
     }
 
