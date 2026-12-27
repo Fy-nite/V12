@@ -136,24 +136,26 @@ public static class AvatarHandPose
         for (int finger = Index; finger <= Little; finger++)
         {
             int baseJoint = 6 + (finger - Index) * 5;
-            // The rig splits each finger from the knuckle to the tip into
-            // four bones; OpenXR gives three phalanx segments (proximal,
-            // intermediate, distal), so the distal direction is shared by
-            // the terminal two bones. The OpenXR metacarpal joint is the
-            // carpal base of that chain and does not drive a separate rig bone.
+            // The rig mirrors the OpenXR finger hierarchy bone for bone:
+            // metacarpal (carpal base to knuckle), proximal (knuckle to PIP),
+            // intermediate (PIP to DIP) and distal (DIP to tip). Every one of
+            // the four OpenXR segments drives its own bone; dropping the
+            // metacarpal segment would bend the finger from inside the palm.
             if (!TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 1), (XRHandJoint)(baseJoint + 2), out Vector3 s0)
+                    (XRHandJoint)(baseJoint + 0), (XRHandJoint)(baseJoint + 1), out Vector3 s0)
                 || !TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 2), (XRHandJoint)(baseJoint + 3), out Vector3 s1)
+                    (XRHandJoint)(baseJoint + 1), (XRHandJoint)(baseJoint + 2), out Vector3 s1)
                 || !TrySegment(joints, sideAxis, upAxis, palmAxis,
-                    (XRHandJoint)(baseJoint + 3), (XRHandJoint)(baseJoint + 4), out Vector3 s2))
+                    (XRHandJoint)(baseJoint + 2), (XRHandJoint)(baseJoint + 3), out Vector3 s2)
+                || !TrySegment(joints, sideAxis, upAxis, palmAxis,
+                    (XRHandJoint)(baseJoint + 3), (XRHandJoint)(baseJoint + 4), out Vector3 s3))
                 return false;
 
             int offset = finger * SegmentsPerFinger;
             directions[offset + 0] = s0;
             directions[offset + 1] = s1;
             directions[offset + 2] = s2;
-            directions[offset + 3] = s2;
+            directions[offset + 3] = s3;
         }
 
         Pack(directions, destination);
@@ -234,15 +236,14 @@ public static class AvatarHandPose
             float pip = DegToRad(pipDeg);
             float dip = DegToRad(dipDeg);
             int offset = finger * SegmentsPerFinger;
-            // The rig has four knuckle-to-tip bones per finger: the first
-            // bends at the MCP (mcp), the next at the PIP (mcp + pip) and
-            // the terminal two carry the DIP curl.
-            directions[offset + 0] = Normalize(Vector3.Transform(
-                restCanonical[offset + 0], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp)));
+            // The metacarpal bone (slot 0) stays with the palm; the knuckle
+            // bend (MCP) turns the proximal bone, PIP the intermediate bone
+            // and DIP the distal bone.
+            directions[offset + 0] = Normalize(restCanonical[offset + 0]);
             directions[offset + 1] = Normalize(Vector3.Transform(
-                restCanonical[offset + 1], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip)));
+                restCanonical[offset + 1], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp)));
             directions[offset + 2] = Normalize(Vector3.Transform(
-                restCanonical[offset + 2], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip + dip)));
+                restCanonical[offset + 2], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip)));
             directions[offset + 3] = Normalize(Vector3.Transform(
                 restCanonical[offset + 3], Quaternion.CreateFromAxisAngle(Vector3.UnitX, mcp + pip + dip)));
         }
@@ -505,8 +506,8 @@ public static class AvatarHandRig
     /// lateral axis follows the finger's bend plane (estimated from the PIP and
     /// DIP bends, falling back to the transported rest hinge when straight), so
     /// shortest-arc twist cannot accumulate down a finger. The first bone of
-    /// each finger (metacarpal, and the thumb's carpal base) only takes the
-    /// shortest-arc aim so palm/thenar skin is not rolled by finger spread.
+    /// each finger (the metacarpal, which sits in the palm/thenar) only takes
+    /// the shortest-arc aim so palm skin is not rolled by finger spread.
     /// </summary>
     public static void ApplyTracked(
         SkeletalPoseSolver solver,

@@ -401,8 +401,8 @@ public sealed class AvatarHandPoseTests
             }
         }
 
-        // The first knuckle-to-PIP bone curls toward +Z palm as the pose closes.
-        int indexProximal = AvatarHandPose.Index * AvatarHandPose.SegmentsPerFinger;
+        // Index proximal (slot 4 + 1) curls toward +Z palm as the pose closes.
+        int indexProximal = AvatarHandPose.Index * AvatarHandPose.SegmentsPerFinger + 1;
         Assert.True(relaxed[indexProximal].Z > open[indexProximal].Z + 0.05f);
         Assert.True(fist[indexProximal].Z > 0.8f, $"fist index z={fist[indexProximal].Z}");
         Assert.True(grip[indexProximal].Z > 0.8f, $"grip index z={grip[indexProximal].Z}");
@@ -411,7 +411,7 @@ public sealed class AvatarHandPoseTests
 
         // Point keeps the index extended and curls the other three fingers.
         Assert.True(Vector3.Dot(point[indexProximal], open[indexProximal]) > 0.9999f);
-        int middleProximal = AvatarHandPose.Middle * AvatarHandPose.SegmentsPerFinger;
+        int middleProximal = AvatarHandPose.Middle * AvatarHandPose.SegmentsPerFinger + 1;
         Assert.True(point[middleProximal].Z > 0.8f);
 
         // Thumb curls/opposes toward the palm in Fist and Grip.
@@ -652,14 +652,14 @@ public sealed class AvatarHandPoseTests
                 int offset = finger * AvatarHandPose.SegmentsPerFinger;
                 Vector3 b = D(fans[finger], 1f, 0.03f);
                 Vector3 hinge = Vector3.Normalize(Vector3.Cross(b, Vector3.UnitZ));
+                dirs[offset + 0] = D(fans[finger] * 0.7f, 1f, 0.015f);
                 float cumulative = 0f;
-                for (int segment = 0; segment < 3; segment++)
+                for (int segment = 1; segment < 4; segment++)
                 {
-                    cumulative += curl[segment] * MathF.PI / 180f;
+                    cumulative += curl[segment - 1] * MathF.PI / 180f;
                     dirs[offset + segment] = Vector3.Normalize(
                         Vector3.Transform(b, Quaternion.CreateFromAxisAngle(hinge, cumulative)));
                 }
-                dirs[offset + 3] = dirs[offset + 2];
             }
 
             XRHandJointSample[] joints = BuildSyntheticJoints(side, dirs);
@@ -699,6 +699,74 @@ public sealed class AvatarHandPoseTests
         }
     }
 
+    [Fact]
+    public void TrackedCurl_BendsAtTheKnuckleAndKeepsTheMetacarpalInThePalm()
+    {
+        foreach ((string path, HandSide side) in new[]
+                 {
+                     (RightHandPath, HandSide.Right),
+                     (LeftHandPath, HandSide.Left),
+                 })
+        {
+            SkeletonAsset asset = LoadHand(path);
+            var rig = CreateHandRig(asset, side);
+            int[] bones = ResolveBones(asset);
+            var rest = new Vector3[AvatarHandPose.DirectionCount];
+            Assert.True(AvatarHandRig.ReadRestCanonical(asset, bones, side, rest));
+
+            // Rest hand with the index finger curled through all three
+            // phalanges while its metacarpal keeps the rest direction.
+            var dirs = (Vector3[])rest.Clone();
+            int indexOffset = AvatarHandPose.Index * AvatarHandPose.SegmentsPerFinger;
+            Vector3 hinge = Vector3.Normalize(Vector3.Cross(rest[indexOffset + 1], Vector3.UnitZ));
+            float[] curl = { 55f, 70f, 35f };
+            float cumulative = 0f;
+            for (int segment = 1; segment < AvatarHandPose.SegmentsPerFinger; segment++)
+            {
+                cumulative += curl[segment - 1] * MathF.PI / 180f;
+                dirs[indexOffset + segment] = Vector3.Normalize(
+                    Vector3.Transform(rest[indexOffset + 1],
+                        Quaternion.CreateFromAxisAngle(hinge, cumulative)));
+            }
+
+            XRHandJointSample[] joints = BuildSyntheticJoints(side, dirs);
+            var packed = new byte[AvatarHandPose.PackedLength];
+            Assert.True(AvatarHandPose.TryCapture(joints, side, packed));
+            if (side == HandSide.Left)
+                rig.Avatar.LeftHandPose = packed;
+            else
+                rig.Avatar.RightHandPose = packed;
+            rig.Presenter.Update(0f);
+            rig.Manager.Update(1f / 60f);
+
+            var parents = asset.BoneParents.ToArray();
+            Matrix4x4[] restModel = SkeletalIk.ComposeModel(asset.ReferenceLocals.ToArray(), parents);
+            Matrix4x4[] posedModel = SkeletalIk.ComposeModel(rig.Manager.BoneLocals, rig.Manager.BoneParents);
+            for (int slot = 0; slot < AvatarHandPose.SegmentsPerFinger; slot++)
+            {
+                int bone = bones[indexOffset + slot];
+                Vector3 posedDir = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, posedModel[bone]));
+                Vector3 expected = AvatarHandPose.ModelFromCanonical(dirs[indexOffset + slot], side);
+                Assert.True(Vector3.Dot(posedDir, expected) > 0.999f,
+                    $"{side} slot {slot} bone {asset.BoneNames[bone]}: posed {posedDir} expected {expected}");
+            }
+
+            // The metacarpal is a bone inside the palm, not a finger segment:
+            // the curl must leave it on its rest aim and bend the proximal bone
+            // at the knuckle instead of swinging the whole finger out of the palm.
+            int metaBone = bones[indexOffset];
+            int proxBone = bones[indexOffset + 1];
+            Vector3 metaRest = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, restModel[metaBone]));
+            Vector3 metaPosed = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, posedModel[metaBone]));
+            Assert.True(Vector3.Dot(metaPosed, metaRest) > 0.999f,
+                $"{side} metacarpal rotated with the finger curl: {metaRest} -> {metaPosed}");
+            Vector3 proxRest = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, restModel[proxBone]));
+            Vector3 proxPosed = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, posedModel[proxBone]));
+            Assert.True(Vector3.Dot(proxPosed, proxRest) < 0.9f,
+                $"{side} proximal bone did not take the knuckle curl");
+        }
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static string RepoRoot()
@@ -730,11 +798,12 @@ public sealed class AvatarHandPoseTests
     {
         // Thumb: CMC -> MCP, MCP -> IP, IP -> tip, and the shared distal slot.
         D(0.82f, 0.52f, 0.22f), D(0.72f, 0.66f, 0.20f), D(0.62f, 0.75f, 0.22f), D(0.62f, 0.75f, 0.22f),
-        // Fingers: knuckle -> PIP, PIP -> DIP, DIP -> tip, shared distal slot.
-        D(0.24f, 0.95f, 0.20f), D(0.22f, 0.97f, 0.12f), D(0.20f, 0.98f, 0.04f), D(0.20f, 0.98f, 0.04f),
-        D(0.05f, 0.98f, 0.18f), D(0.04f, 0.97f, 0.24f), D(0.03f, 0.97f, 0.16f), D(0.03f, 0.97f, 0.16f),
-        D(-0.12f, 0.98f, 0.14f), D(-0.13f, 0.97f, 0.20f), D(-0.14f, 0.97f, 0.12f), D(-0.14f, 0.97f, 0.12f),
-        D(-0.38f, 0.90f, 0.16f), D(-0.40f, 0.89f, 0.22f), D(-0.42f, 0.89f, 0.14f), D(-0.42f, 0.89f, 0.14f),
+        // Fingers: metacarpal (carpal base -> knuckle), proximal (knuckle ->
+        // PIP), intermediate (PIP -> DIP) and distal (DIP -> tip).
+        D(0.24f, 0.95f, 0.20f), D(0.22f, 0.97f, 0.12f), D(0.20f, 0.98f, 0.04f), D(0.18f, 0.98f, 0.06f),
+        D(0.05f, 0.98f, 0.18f), D(0.04f, 0.97f, 0.24f), D(0.03f, 0.97f, 0.16f), D(0.02f, 0.98f, 0.18f),
+        D(-0.12f, 0.98f, 0.14f), D(-0.13f, 0.97f, 0.20f), D(-0.14f, 0.97f, 0.12f), D(-0.15f, 0.98f, 0.10f),
+        D(-0.38f, 0.90f, 0.16f), D(-0.40f, 0.89f, 0.22f), D(-0.42f, 0.89f, 0.14f), D(-0.43f, 0.89f, 0.12f),
     };
 
     private static XRHandJointSample[] BuildSyntheticJoints(
@@ -789,14 +858,14 @@ public sealed class AvatarHandPoseTests
         void SetFinger(XRHandJoint metacarpal, Vector3 proximal, Vector3[] allDirs, int finger, float metaLength, float proxLength)
         {
             int offsetIndex = finger * AvatarHandPose.SegmentsPerFinger;
-            // The carpal metacarpal joint sits behind the knuckle and drives
-            // no rig bone; the three OpenXR phalanx segments then fill the
-            // rig's four knuckle-to-tip bones (distal duplicated).
-            Set(metacarpal, proximal - allDirs[offsetIndex] * 0.02f);
+            // Every OpenXR finger segment drives its own rig bone: the
+            // metacarpal joint sits a palm-length behind the knuckle, then
+            // proximal, intermediate and distal run to the tip.
+            Set(metacarpal, proximal - allDirs[offsetIndex] * metaLength);
             Set((XRHandJoint)((int)metacarpal + 1), proximal);
-            Vector3 intermediate = proximal + allDirs[offsetIndex] * proxLength;
-            Vector3 distal = intermediate + allDirs[offsetIndex + 1] * 0.021f;
-            Vector3 tip = distal + allDirs[offsetIndex + 2] * 0.015f;
+            Vector3 intermediate = proximal + allDirs[offsetIndex + 1] * proxLength;
+            Vector3 distal = intermediate + allDirs[offsetIndex + 2] * 0.021f;
+            Vector3 tip = distal + allDirs[offsetIndex + 3] * 0.015f;
             Set((XRHandJoint)((int)metacarpal + 2), intermediate);
             Set((XRHandJoint)((int)metacarpal + 3), distal);
             Set((XRHandJoint)((int)metacarpal + 4), tip);

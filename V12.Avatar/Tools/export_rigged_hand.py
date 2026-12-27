@@ -174,6 +174,15 @@ def prepare(out_root):
         while len(mesh.data.color_attributes):
             mesh.data.color_attributes.remove(mesh.data.color_attributes[0])
 
+        # Every mesh gets a UV set: the engine picks its triplanar fallback when
+        # a model carries no UVs, and one hand without UVs then takes a
+        # different material path from the other.
+        if not mesh.data.uv_layers:
+            uv = mesh.data.uv_layers.new(name="UVMap")
+            for loop in mesh.data.loops:
+                co = mesh.data.vertices[loop.vertex_index].co
+                uv.data[loop.index].uv = (co.x * 4.0 + 0.5, co.z * 4.0)
+
         # Smooth import material.
         mesh.data.materials.clear()
         mat = bpy.data.materials.new("HandSkin")
