@@ -237,6 +237,65 @@ public sealed class PlayerTreeTests
         Assert.Equal(-0.9f, xrRoot.LocalTransform.Position.Y, 2);
     }
 
+    [Fact]
+    public void ViewRig_ChildrenMode_RecentersXrOriginOverTheBodyHeadAndMovesTheBodyOnce()
+    {
+        var root = new GameRoot();
+        var physics = new V12.Physics.PhysicsService { Gravity = Vector3.Zero };
+        root.Registry.Register("PhysicsService", physics);
+        root.Initialize();
+        root.Registry.RegisterOrReplace("XRTrackingService", new object());
+
+        var world = root.CreateWorld("ChildrenXrView");
+        var player = new Element("Player");
+        player.LocalTransform = new TRS(new Vector3(0f, 5f, 0f), Quaternion.Identity, Vector3.One);
+
+        var fake = new FakePhysicsBody { Position = new Vector3(0f, 5f, 0f), IsOnFloor = true };
+        player.AddComponent(new PhysicsBodyComponent { Body = fake });
+        var rig = new PlayerRigComponent { PhysicsBody = true, Walk = true, NullInput = true };
+        player.AddComponent(rig);
+        var view = new PlayerViewRigComponent
+        {
+            ChildrenFollow = true,
+            EyeHeight = 1.6f,
+            FloorOffset = 0.9f,
+        };
+        player.AddComponent(view);
+
+        var xrRoot = new Element("XRRig");
+        player.AddChild(xrRoot);
+        var head = new Element("Head");
+        head.AddComponent(new XRHeadComponent());
+        xrRoot.AddChild(head);
+        head.LocalTransform = new TRS(new Vector3(0.4f, 1.7f, -0.3f), Quaternion.Identity, Vector3.One);
+        world.AddElement(player);
+
+        rig.Update(1f / 60f);
+        view.Update(1f / 60f);
+        view.Update(1f / 60f); // second pass discovers hands once XR is known active
+
+        // The XR play-space origin is recentred under the tracked head so the
+        // room offset is never applied twice (origin + body tracked offset).
+        string state = $"hasXr={view.HasXr} isXr={view.IsXr} head={view.Head?.Name ?? "null"} rig={view.Rig?.Body.Position}";
+        Assert.True(MathF.Abs(xrRoot.LocalTransform.Position.X - -0.4f) < 0.001f,
+            $"XR root not recentered: {xrRoot.LocalTransform.Position}; {state}");
+        Assert.Equal(-0.9f, xrRoot.LocalTransform.Position.Y, 3);
+        Assert.Equal(0.3f, xrRoot.LocalTransform.Position.Z, 3);
+
+        // Room-scale travel moves the body once on the next tick and the head
+        // stays directly over it.
+        head.LocalTransform = new TRS(new Vector3(0.5f, 1.7f, -0.5f), Quaternion.Identity, Vector3.One);
+        view.Update(1f / 60f);
+        rig.Update(1f / 60f);
+        view.Update(1f / 60f);
+
+        Assert.Equal(0.1f, fake.Position.X, 3);
+        Assert.Equal(-0.2f, fake.Position.Z, 3);
+        Assert.Equal(-0.5f, xrRoot.LocalTransform.Position.X, 3);
+        Assert.Equal(-0.9f, xrRoot.LocalTransform.Position.Y, 3);
+        Assert.Equal(0.5f, xrRoot.LocalTransform.Position.Z, 3);
+    }
+
     /// <summary>
     /// Children only tilt with the surface if the element carries the mode's
     /// orientation. A locked body gets it written by the rig, because physics

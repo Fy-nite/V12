@@ -63,12 +63,15 @@ namespace V12.Avatar
             points[2] = new(0f, 1.03f * l * s, 0f);                              // Chest
             points[3] = new(0f, 1.14f * l * s, 0f);                              // Neck
             points[4] = new(0f, 1.26f * l * s, 0f);                              // Head
+            // Arms: extended reach (0.38 + 0.34 = 0.72 m at ArmLength 1).
+            // The earlier 0.54 m chain clamped VR hands short of where the
+            // player's real hand was held.
             points[5] = new(-0.20f * s, 1.22f * l * s, 0f);                      // LeftUpperArm
-            points[6] = new(-(0.20f + 0.28f * a) * s, 1.22f * l * s, 0f);        // LeftLowerArm
-            points[7] = new(-(0.20f + 0.54f * a) * s, 1.22f * l * s, 0f);        // LeftHand
+            points[6] = new(-(0.20f + 0.38f * a) * s, 1.22f * l * s, 0f);        // LeftLowerArm
+            points[7] = new(-(0.20f + 0.72f * a) * s, 1.22f * l * s, 0f);        // LeftHand
             points[8] = new(0.20f * s, 1.22f * l * s, 0f);                       // RightUpperArm
-            points[9] = new((0.20f + 0.28f * a) * s, 1.22f * l * s, 0f);         // RightLowerArm
-            points[10] = new((0.20f + 0.54f * a) * s, 1.22f * l * s, 0f);         // RightHand
+            points[9] = new((0.20f + 0.38f * a) * s, 1.22f * l * s, 0f);         // RightLowerArm
+            points[10] = new((0.20f + 0.72f * a) * s, 1.22f * l * s, 0f);         // RightHand
             points[11] = new(-0.11f * s, 0.71f * l * s, 0f);                     // LeftUpperLeg
             points[12] = new(-0.13f * s, 0.38f * l * s, -0.07f * l * s);         // LeftLowerLeg
             points[13] = new(-0.15f * s, 0.07f * l * s, 0.01f * s);              // LeftFoot
